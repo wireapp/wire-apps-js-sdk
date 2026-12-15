@@ -33,10 +33,14 @@ vi.mock('ws', () => {
     this.onerror = null
     this.onclose = null
     this.close = vi.fn()
+    this.ping = vi.fn()
+    this.terminate = vi.fn(() => this.onclose?.())
+    this.on = vi.fn()
+    this.off = vi.fn()
     this.readyState = 1
     mockWebSocket = this as any
   })
-  return {WebSocket: MockWebSocket}
+  return {WebSocket: Object.assign(MockWebSocket, {OPEN: 1})}
 })
 
 const makeEventBuffer = (event: Partial<EventResponse>): Buffer => Buffer.from(JSON.stringify(event), 'utf-8')
@@ -59,12 +63,15 @@ let mockWebSocket: {
   onerror: ((error: Event) => void) | null
   onclose: (() => void) | null
   close: ReturnType<typeof vi.fn>
+  ping: ReturnType<typeof vi.fn>
+  terminate: ReturnType<typeof vi.fn>
+  on: ReturnType<typeof vi.fn>
+  off: ReturnType<typeof vi.fn>
   readyState: number
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  delete (globalThis as any).WebSocket
 
   mockHttpClient = {
     getCachedAccessToken: vi.fn().mockReturnValue('access-token'),
@@ -473,6 +480,58 @@ describe('WebSocketClient', () => {
     })
   })
 
+  describe('heartbeat', () => {
+    it('terminates after two missed pongs and reconnects through the normal loop', async () => {
+      vi.useFakeTimers()
+      const client = makeClient()
+      const listener = {onConnected: vi.fn(), onDisconnected: vi.fn()}
+      client.setBackendConnectionListener(listener)
+      const loop = client.connect()
+      await flushPromises()
+      await mockWebSocket.onopen!()
+      const socket = mockWebSocket
+      await vi.advanceTimersByTimeAsync(29_999)
+      expect(socket.ping).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(socket.ping).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(39_999)
+      expect(socket.ping).toHaveBeenCalledTimes(2)
+      expect(socket.terminate).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      expect(socket.terminate).toHaveBeenCalledOnce()
+      expect(listener.onDisconnected).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(mockWebSocket).not.toBe(socket)
+      await mockWebSocket.onopen!()
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(mockWebSocket.ping).toHaveBeenCalledOnce()
+      expect(socket.ping).toHaveBeenCalledTimes(2)
+      await stopClient(client, loop)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('resets consecutive misses only for a timely matching pong', async () => {
+      vi.useFakeTimers()
+      const client = makeClient()
+      const loop = client.connect()
+      await flushPromises()
+      await mockWebSocket.onopen!()
+      const socket = mockWebSocket
+      expect(socket.on).toHaveBeenCalledWith('pong', expect.any(Function))
+      const pong = socket.on.mock.calls[0]![1]
+      await vi.advanceTimersByTimeAsync(60_000)
+      pong(Buffer.from(socket.ping.mock.calls[1]![0]))
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(socket.terminate).not.toHaveBeenCalled()
+      pong(Buffer.from(socket.ping.mock.calls[2]![0]))
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect(socket.terminate).toHaveBeenCalledOnce()
+      expect(socket.off).toHaveBeenCalledWith('pong', pong)
+      client.close()
+      await loop
+    })
+  })
+
   describe('reconnection', () => {
     it('should reconnect after an unexpected close', async () => {
       vi.useFakeTimers()
@@ -555,11 +614,12 @@ describe('WebSocketClient', () => {
       // Initial connection fails immediately (no onopen)
       mockWebSocket.onclose!()
 
-      // Drive through MAX_RECONNECT_ATTEMPTS (10) reconnect cycles
-      // Each cycle: advance past the longest possible delay, then fail the new socket
-      for (let i = 0; i < 10; i++) {
-        await vi.advanceTimersByTimeAsync(35_000)
-        await flushPromises()
+      for (const seconds of [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]) {
+        const previous = mockWebSocket
+        await vi.advanceTimersByTimeAsync(seconds * 1000 - 1)
+        expect(mockWebSocket).toBe(previous)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(mockWebSocket).not.toBe(previous)
         mockWebSocket.onclose!()
       }
 
@@ -578,13 +638,12 @@ describe('WebSocketClient', () => {
       // Unexpected close — backoff delay of 1s starts
       mockWebSocket.onclose!()
 
+      await vi.advanceTimersByTimeAsync(500)
       // close() is called before the delay expires
       const socketDuringDelay = mockWebSocket
       client.close()
 
-      // Advance past the backoff — loop should see _stopped and exit without reconnecting
-      await vi.advanceTimersByTimeAsync(1100)
-      await flushPromises()
+      expect(vi.getTimerCount()).toBe(0)
 
       expect(mockWebSocket).toBe(socketDuringDelay) // no new socket created
       await expect(connectPromise).resolves.toBeUndefined()
