@@ -95,6 +95,20 @@ const sdk = await WireAppSdk.create(apiToken, apiHost, cryptographyStorageKey, e
 const manager = sdk.getApplicationManager()
 ```
 
+## User-Agent
+
+Every HTTP request and WebSocket handshake includes the SDK version, Node.js version, platform and architecture.
+To identify your application, pass a non-blank, printable ASCII string in `userAgent` when creating the SDK.
+
+```ts
+const sdk = await WireAppSdk.create(apiToken, apiHost, cryptographyStorageKey, eventsHandler, logger, {
+  userAgent: 'MyApp/1.0.0'
+})
+```
+
+For example, this sends `MyApp/1.0.0 WireAppsJsSdk/0.2.2 (Node.js/22.14.0; linux; x64)`.
+Omit `userAgent` to send just the part starting with `WireAppsJsSdk`.
+
 ## Process lifecycle
 
 By default the SDK handles `SIGINT`, `SIGTERM`, `uncaughtException` and `unhandledRejection` itself: it closes and exits the process. If your application manages its own process lifecycle, turn this off and call `sdk.close()` on shutdown:

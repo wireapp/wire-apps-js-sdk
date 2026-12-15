@@ -20,6 +20,7 @@ import {mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {CoreCryptoService} from './core/CoreCryptoService.js'
 import {
+  WIRE_USER_AGENT,
   WIRE_API_HOST,
   WIRE_CRYPTOGRAPHY_STORAGE_KEY,
   WIRE_EVENTS_HANDLER,
@@ -35,6 +36,7 @@ import {LoggerFactory} from './utils/logger/LoggerFactory.js'
 import {ConsoleLogger} from './utils/logger/ConsoleLogger.js'
 import {ConversationService} from './api/ConversationService.js'
 import {AppProperties} from './service/AppProperties.js'
+import {buildUserAgent} from './utils/UserAgent.js'
 import {DEFAULT_STORAGE_PATH, getCryptographyStoragePath} from './utils/StoragePaths.js'
 import type {WireAppSdkOptions} from './WireAppSdkOptions.js'
 import type {BackendConnectionListener} from './core/BackendConnectionListener.js'
@@ -48,6 +50,7 @@ export class WireAppSdk {
   private apiToken: string
   private apiHost: string
   private cryptographyStorageKey: Uint8Array
+  private readonly userAgent: string
   private storagePath: string
 
   private isShuttingDown = false
@@ -101,6 +104,7 @@ export class WireAppSdk {
     this.apiToken = apiToken
     this.apiHost = apiHost
     this.cryptographyStorageKey = cryptographyStorageKey
+    this.userAgent = buildUserAgent(options.userAgent)
     // Resolve once, so a later process.chdir() cannot move the storage while the SDK is running.
     this.storagePath = resolve(options.storagePath ?? DEFAULT_STORAGE_PATH)
     this.wireEventsHandler = wireEventsHandler
@@ -163,6 +167,7 @@ export class WireAppSdk {
     container.registerInstance(WIRE_API_HOST, this.apiHost)
     container.registerInstance(WIRE_SDK_API_TOKEN, this.apiToken)
     container.registerInstance(WIRE_CRYPTOGRAPHY_STORAGE_KEY, this.cryptographyStorageKey)
+    container.registerInstance(WIRE_USER_AGENT, this.userAgent)
     container.registerInstance(WIRE_STORAGE_PATH, this.storagePath)
 
     container.registerInstance(WIRE_EVENTS_HANDLER, this.wireEventsHandler)

@@ -68,10 +68,16 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import * as sdk from '@wireapp/wire-apps-js-sdk';
+import sdkPackage from '@wireapp/wire-apps-js-sdk/package.json' with {type: 'json'};
+import {buildUserAgent} from './node_modules/@wireapp/wire-apps-js-sdk/build/utils/UserAgent.js';
 import Database from 'better-sqlite3';
 
 if (!sdk.WireAppSdk) {
   throw new Error('WireAppSdk export is missing');
+}
+
+if (!buildUserAgent().startsWith('WireAppsJsSdk/' + sdkPackage.version + ' ')) {
+  throw new Error('User-Agent does not match the installed SDK version');
 }
 
 const db = new Database(':memory:');

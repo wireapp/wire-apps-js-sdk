@@ -28,7 +28,8 @@ import {
 import {WireApplicationManager} from '../../src/core/WireApplicationManager.js'
 import {WireEventsHandler} from '../../src/core/WireEventsHandler.js'
 import {InvalidParameterError} from '../../src/exception/WireException.js'
-import {WIRE_STORAGE_PATH} from '../../src/utils/DependencyInjectionTokens.js'
+import {createRequire} from 'node:module'
+import {WIRE_STORAGE_PATH, WIRE_USER_AGENT} from '../../src/utils/DependencyInjectionTokens.js'
 import type {Logger} from '../../src/utils/logger/Logger.js'
 import {AppProperties} from '../../src/service/AppProperties.js'
 import {DatabaseService} from '../../src/db/DatabaseService.js'
@@ -173,7 +174,7 @@ describe('WireAppSdk', () => {
     })
   })
 
-  describe('storagePath option', () => {
+  describe('SDK options', () => {
     const API_TOKEN = 'api-token'
     const API_HOST = 'https://wire.example.com'
     const STORAGE_KEY = new Uint8Array(32)
@@ -186,7 +187,7 @@ describe('WireAppSdk', () => {
     // The storage and database steps of create() run for real; the steps that need a
     // Wire backend (identity, CoreCrypto, runtime dependencies) and the process-wide
     // exit handlers are stubbed out.
-    const createSdk = (options?: {storagePath?: string}) =>
+    const createSdk = (options?: WireAppSdkOptions) =>
       WireAppSdk.create(API_TOKEN, API_HOST, STORAGE_KEY, eventsHandler, silentLogger, options)
 
     beforeEach(() => {
@@ -204,6 +205,23 @@ describe('WireAppSdk', () => {
       vi.restoreAllMocks()
       rmSync(storagePath, {recursive: true, force: true})
     })
+
+    it.each([undefined, 'MyApp/1.0', '  MyApp/1.0  '])(
+      'registers the SDK user agent with prefix %s',
+      async (prefix) => {
+        sdk = await createSdk(prefix ? {storagePath, userAgent: prefix} : {storagePath})
+        const {version} = createRequire(import.meta.url)('../../package.json')
+        const expected = `WireAppsJsSdk/${version} (Node.js/${process.versions.node}; ${process.platform}; ${process.arch})`
+        expect(container.resolve(WIRE_USER_AGENT)).toBe(prefix ? `${prefix.trim()} ${expected}` : expected)
+      }
+    )
+
+    it.each(['', '   ', 'App\r\nX-Test: value', 'App\0', 'é', 'a\tb', 'a\x7f', null, 123])(
+      'rejects invalid user agent %j',
+      async (userAgent) => {
+        await expect(createSdk({storagePath, userAgent: userAgent as string})).rejects.toThrow(InvalidParameterError)
+      }
+    )
 
     it('creates the database and cryptography storage in the given directory', async () => {
       const appStoragePath = join(storagePath, 'nested', 'app')

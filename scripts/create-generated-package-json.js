@@ -16,6 +16,7 @@
 
 import {writeFileSync, mkdirSync} from 'fs'
 import {join} from 'path'
+import sdkPackage from '../package.json' with {type: 'json'}
 
 const generatedDir = 'src/generated'
 const packageJsonPath = join(generatedDir, 'package.json')
@@ -31,4 +32,7 @@ const packageJson = {
 // Write the file
 writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf8')
 
-console.log('✓ Created src/generated/package.json')
+// Embed the SDK version so bundlers can relocate the code without a runtime manifest lookup.
+writeFileSync(join(generatedDir, 'version.mjs'), `export const SDK_VERSION = ${JSON.stringify(sdkPackage.version)}\n`)
+
+console.log('✓ Created src/generated/package.json and version.mjs')

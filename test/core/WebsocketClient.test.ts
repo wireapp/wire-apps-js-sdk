@@ -15,6 +15,7 @@
  */
 
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
+import {WebSocket} from 'ws'
 import {WebSocketClient} from '../../src/core/WebSocketClient.js'
 import {HttpClient} from '../../src/core/HttpClient.js'
 import {EventRouter} from '../../src/core/event/EventRouter.js'
@@ -106,7 +107,14 @@ afterEach(() => {
 })
 
 const makeClient = () =>
-  new WebSocketClient('https://wire.com', mockHttpClient, mockNotificationsService, mockAppProperties, mockEventRouter)
+  new WebSocketClient(
+    'https://wire.com',
+    mockHttpClient,
+    mockNotificationsService,
+    mockAppProperties,
+    mockEventRouter,
+    'MyApp/1.0'
+  )
 
 // Uses microtasks only — works correctly whether or not fake timers are active
 const flushPromises = async () => {
@@ -556,6 +564,9 @@ describe('WebSocketClient', () => {
 
       // A new socket should have been created
       expect(mockWebSocket).not.toBe(firstSocket)
+      for (const attempt of [1, 2]) {
+        expect(WebSocket).toHaveBeenNthCalledWith(attempt, expect.any(String), {headers: {'User-Agent': 'MyApp/1.0'}})
+      }
 
       await stopClient(client, connectPromise)
     })
