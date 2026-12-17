@@ -15,7 +15,7 @@
  */
 
 import {HttpClient} from './HttpClient.js'
-import {WIRE_API_HOST} from '../utils/DependencyInjectionTokens.js'
+import {WIRE_API_HOST, WIRE_USER_AGENT} from '../utils/DependencyInjectionTokens.js'
 import {WebSocket} from 'ws'
 import {EventRouter} from './event/EventRouter.js'
 import {inject, singleton} from 'tsyringe'
@@ -56,7 +56,8 @@ export class WebSocketClient {
     private httpClient: HttpClient,
     private notificationsService: NotificationsService,
     private appProperties: AppProperties,
-    private eventRouter: EventRouter
+    private eventRouter: EventRouter,
+    @inject(WIRE_USER_AGENT) private userAgent: string
   ) {}
 
   setBackendConnectionListener(listener: BackendConnectionListener): void {
@@ -160,7 +161,7 @@ export class WebSocketClient {
   }
 
   private async connectWebSocket(webSocketUrl: string): Promise<void> {
-    const webSocket = new WebSocket(webSocketUrl)
+    const webSocket = new WebSocket(webSocketUrl, {headers: {'User-Agent': this.userAgent}})
     this.webSocket = webSocket
 
     return new Promise<void>((resolve) => {

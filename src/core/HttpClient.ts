@@ -15,7 +15,7 @@
  */
 
 import {apiDateReviver} from '../utils/ApiDateReviver.js'
-import {WIRE_API_HOST} from '../utils/DependencyInjectionTokens.js'
+import {WIRE_API_HOST, WIRE_USER_AGENT} from '../utils/DependencyInjectionTokens.js'
 import type {WireApiError} from '../exception/WireApiError.js'
 import {inject, singleton} from 'tsyringe'
 import {LoggerFactory} from '../utils/logger/LoggerFactory.js'
@@ -45,8 +45,11 @@ export class HttpClient {
 
   constructor(
     @inject(WIRE_API_HOST) private wireApiHost: string,
-    private appProperties: AppProperties
-  ) {}
+    private appProperties: AppProperties,
+    @inject(WIRE_USER_AGENT) userAgent: string
+  ) {
+    this.headers['User-Agent'] = userAgent
+  }
 
   private setAuthorizationToken(token: string) {
     this.headers['Authorization'] = `Bearer ${token}`

@@ -1,6 +1,6 @@
 /*
  * Wire
- * Copyright (C) 2025 Wire Swiss GmbH
+ * Copyright (C) 2026 Wire Swiss GmbH
  *
  * This program is free software: you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -14,21 +14,15 @@
  * along with this program. If not, see http://www.gnu.org/licenses/.
  */
 
-import {writeFileSync, mkdirSync} from 'fs'
-import {join} from 'path'
+import {InvalidParameterError} from '../exception/WireException.js'
+import {SDK_VERSION} from '../generated/version.mjs'
 
-const generatedDir = 'src/generated'
-const packageJsonPath = join(generatedDir, 'package.json')
+export function buildUserAgent(userAgent?: string): string {
+  const sdk = `WireAppsJsSdk/${SDK_VERSION} (Node.js/${process.versions.node}; ${process.platform}; ${process.arch})`
+  if (userAgent === undefined) return sdk
 
-// Ensure directory exists
-mkdirSync(generatedDir, {recursive: true})
-
-// Create package.json content
-const packageJson = {
-  type: 'commonjs'
+  if (typeof userAgent !== 'string' || !userAgent.trim() || /[^ -~]/.test(userAgent)) {
+    throw new InvalidParameterError('userAgent must be a non-blank string of printable ASCII characters')
+  }
+  return `${userAgent.trim()} ${sdk}`
 }
-
-// Write the file
-writeFileSync(packageJsonPath, JSON.stringify(packageJson, null, 2) + '\n', 'utf8')
-
-console.log('✓ Created src/generated/package.json')
