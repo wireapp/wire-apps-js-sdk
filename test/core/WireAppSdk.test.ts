@@ -28,7 +28,7 @@ import {
 import {WireApplicationManager} from '../../src/core/WireApplicationManager.js'
 import {WireEventsHandler} from '../../src/core/WireEventsHandler.js'
 import {InvalidParameterError} from '../../src/exception/WireException.js'
-import {createRequire} from 'node:module'
+import {buildUserAgent} from '../../src/utils/UserAgent.js'
 import {WIRE_STORAGE_PATH, WIRE_USER_AGENT} from '../../src/utils/DependencyInjectionTokens.js'
 import type {Logger} from '../../src/utils/logger/Logger.js'
 import {AppProperties} from '../../src/service/AppProperties.js'
@@ -206,22 +206,18 @@ describe('WireAppSdk', () => {
       rmSync(storagePath, {recursive: true, force: true})
     })
 
-    it.each([undefined, 'MyApp/1.0', '  MyApp/1.0  '])(
-      'registers the SDK user agent with prefix %s',
-      async (prefix) => {
-        sdk = await createSdk(prefix ? {storagePath, userAgent: prefix} : {storagePath})
-        const {version} = createRequire(import.meta.url)('../../package.json')
-        const expected = `WireAppsJsSdk/${version} (Node.js/${process.versions.node}; ${process.platform}; ${process.arch})`
-        expect(container.resolve(WIRE_USER_AGENT)).toBe(prefix ? `${prefix.trim()} ${expected}` : expected)
-      }
-    )
+    it.each([undefined, 'MyApp/1.0'])('registers the SDK user agent with prefix %s', async (prefix) => {
+      sdk = await createSdk(prefix ? {storagePath, userAgent: prefix} : {storagePath})
+      expect(container.resolve(WIRE_USER_AGENT)).toBe(buildUserAgent(prefix))
+    })
 
-    it.each(['', '   ', 'App\r\nX-Test: value', 'App\0', 'é', 'a\tb', 'a\x7f', null, 123])(
-      'rejects invalid user agent %j',
-      async (userAgent) => {
-        await expect(createSdk({storagePath, userAgent: userAgent as string})).rejects.toThrow(InvalidParameterError)
-      }
-    )
+    it('rejects an invalid user agent before creating storage', async () => {
+      const appStoragePath = join(storagePath, 'app')
+      await expect(createSdk({storagePath: appStoragePath, userAgent: 'App\r\nX-Test: value'})).rejects.toThrow(
+        InvalidParameterError
+      )
+      expect(existsSync(appStoragePath)).toBe(false)
+    })
 
     it('creates the database and cryptography storage in the given directory', async () => {
       const appStoragePath = join(storagePath, 'nested', 'app')

@@ -20,12 +20,12 @@ import {mkdirSync} from 'node:fs'
 import {resolve} from 'node:path'
 import {CoreCryptoService} from './core/CoreCryptoService.js'
 import {
-  WIRE_USER_AGENT,
   WIRE_API_HOST,
   WIRE_CRYPTOGRAPHY_STORAGE_KEY,
   WIRE_EVENTS_HANDLER,
   WIRE_SDK_API_TOKEN,
-  WIRE_STORAGE_PATH
+  WIRE_STORAGE_PATH,
+  WIRE_USER_AGENT
 } from './utils/DependencyInjectionTokens.js'
 import {WebSocketClient} from './core/WebSocketClient.js'
 import {WireEventsHandler} from './core/WireEventsHandler.js'
