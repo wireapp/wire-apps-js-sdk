@@ -138,6 +138,18 @@ export class WireApplicationManager {
     return await this.sendMessage(assetMessage)
   }
 
+  /**
+   * Creates a 1:1 conversation with the given user, or returns the existing one.
+   *
+   * The user must have MLS key packages available, which requires them to have logged in on at least one
+   * MLS-capable client. This is often not yet the case for users who have just been invited or joined the team.
+   * If no key packages can be claimed, the conversation is not created and this method throws. It can be called
+   * again later, once the user has logged in.
+   *
+   * @param userId the user to create the conversation with
+   * @returns the id of the 1:1 conversation
+   * @throws {KeyPackagesUnavailableError} if no key packages could be claimed for the user
+   */
   async createOneToOneConversation(userId: QualifiedId): Promise<QualifiedId> {
     this.logger.debug(`App requested to create a oneToOne conversation with userId: ${userId}`)
     const conversationId = await this.conversationService.createOneToOne(userId)

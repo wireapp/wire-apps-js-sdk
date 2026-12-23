@@ -78,6 +78,7 @@ export {
   MissingParameterError,
   InvalidParameterError,
   CryptographicSystemError,
+  KeyPackagesUnavailableError,
   AuthenticationError,
   DatabaseError,
   UnknownError

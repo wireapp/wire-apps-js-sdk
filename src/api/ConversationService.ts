@@ -48,7 +48,12 @@ import {
 import {GroupConversationType} from '../model/conversation/GroupConversationType.js'
 import type {OneToOneConversationResponse} from './response/OneToOneConversationResponse.js'
 import {OneToOneConversationsApiClient} from './OneToOneConversationsApiClient.js'
-import {ForbiddenError, InvalidParameterError, UnknownError} from '../exception/WireException.js'
+import {
+  ForbiddenError,
+  InvalidParameterError,
+  KeyPackagesUnavailableError,
+  UnknownError
+} from '../exception/WireException.js'
 
 @singleton()
 export class ConversationService {
@@ -75,6 +80,9 @@ export class ConversationService {
     await this.conversationsApiClient.sendTypingStatus(conversationId, status)
   }
 
+  /**
+   * @throws {KeyPackagesUnavailableError} if no key packages can be claimed for the user. Nothing is created in that case.
+   */
   async createOneToOne(withUser: QualifiedId): Promise<QualifiedId> {
     // Return the conversation if it was already created
     const conversationRecordInDB = this.conversationRepository.findOneToOneByNameAndDomain(
@@ -101,12 +109,25 @@ export class ConversationService {
     const oneToOneConversationResponse: OneToOneConversationResponse =
       await this.oneToOneConversationsApiClient.getOneToOneConversation(withUser)
     const conversationResponse = oneToOneConversationResponse.conversation
+
+    // Claim before establishing the MLS group, otherwise a user without key packages leaves behind
+    // a group that contains only the app and blocks any later attempt.
+    const claimedKeyPackagesResult = await this.coreCryptoService.claimKeyPackages([withUser])
+    if (claimedKeyPackagesResult.keyPackages.length === 0) {
+      this.logger.warn(`OneToOne conversation not created, no key packages could be claimed. userId: ${withUser}`)
+      throw new KeyPackagesUnavailableError()
+    }
+
     // Handle CoreCrypto and local database operations
     await this.coreCryptoService.establishMlsConversation(
       conversationResponse.group_id,
       oneToOneConversationResponse.public_keys
     )
-    await this.addUsersInCoreCryptoAndSaveInLocalDB(conversationResponse, [withUser])
+    const {membersAdded} = await this.coreCryptoService.addClaimedClientsToMlsConversation(
+      conversationResponse.group_id,
+      claimedKeyPackagesResult
+    )
+    await this.saveConversationWithAddedMembers(conversationResponse, membersAdded)
 
     return new QualifiedId(conversationResponse.qualified_id.id, conversationResponse.qualified_id.domain)
   }
@@ -154,23 +175,29 @@ export class ConversationService {
    * 2. Save the conversation and its members (that are verified by CoreCrypto in the first step) in the local database
    *
    * This method is wrapping both operations since they are tightly connected to each other in an order
-   * for any kind of conversation creation.
+   * for group and channel creation. Users that cannot be added are left out of the conversation.
    */
   private async addUsersInCoreCryptoAndSaveInLocalDB(
     conversationResponse: ConversationResponse,
     usersToAdd: QualifiedId[]
   ) {
-    const addMembersToConversationResult = await this.coreCryptoService.addClientsToMlsConversation(
+    const {membersAdded} = await this.coreCryptoService.addClientsToMlsConversation(
       conversationResponse.group_id,
       usersToAdd
     )
+    await this.saveConversationWithAddedMembers(conversationResponse, membersAdded)
+  }
 
+  private async saveConversationWithAddedMembers(
+    conversationResponse: ConversationResponse,
+    membersAdded: QualifiedId[]
+  ): Promise<void> {
     // Overrides conversationResponse 'members' with the actual users successfully claimed in CoreCrypto side
     const conversationResponseWithUpdatedMembers: ConversationResponse = {
       ...conversationResponse,
       members: {
         self: conversationResponse.members.self,
-        others: addMembersToConversationResult.membersAdded.map((userId) => ({
+        others: membersAdded.map((userId) => ({
           qualified_id: userId,
           conversation_role: ConversationRole.MEMBER
         }))

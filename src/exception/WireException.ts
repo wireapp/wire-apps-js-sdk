@@ -79,6 +79,19 @@ export class CryptographicSystemError extends WireException {
   }
 }
 
+/**
+ * No MLS key packages could be claimed for a user, so an encrypted conversation cannot be established with them.
+ *
+ * Usually the user has not logged in on any MLS-capable client yet, but a failed claim request is reported the same way.
+ */
+export class KeyPackagesUnavailableError extends WireException {
+  static readonly DEFAULT_MESSAGE = 'No MLS key packages could be claimed for the user.'
+
+  constructor(message: string = KeyPackagesUnavailableError.DEFAULT_MESSAGE, cause?: Error) {
+    super(message, cause)
+  }
+}
+
 /** Any error originating from the database layer. */
 export class DatabaseError extends WireException {
   constructor(message?: string, cause?: Error) {

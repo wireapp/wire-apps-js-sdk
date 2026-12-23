@@ -16,6 +16,7 @@
 
 import {
   type ConversationMember,
+  KeyPackagesUnavailableError,
   obfuscateId,
   QualifiedId,
   TextMessage,
@@ -37,8 +38,14 @@ export class CreateOneToOneConversationWithNewJoinerExample extends WireEventsHa
     )
 
     for (const member of members) {
-      const oneToOneConversationId = await this.createOneToOneConversation(member.userId)
-      await this.sendMessageToOneToOneConversation(oneToOneConversationId)
+      try {
+        const oneToOneConversationId = await this.createOneToOneConversation(member.userId)
+        await this.sendMessageToOneToOneConversation(oneToOneConversationId)
+      } catch (error) {
+        if (!(error instanceof KeyPackagesUnavailableError)) throw error
+        // The user may not have logged in yet. Skip them; creating the conversation can be retried later.
+        exampleLogger.warn(`1-1 conversation not created. userId: ${obfuscateId(member.userId.id)}`)
+      }
     }
   }
 

@@ -34,7 +34,7 @@ import {UserService} from '../../src/api/UserService.js'
 import {CryptoClientId} from '../../src/model/CryptoClientId.js'
 import type {OneToOneConversationsApiClient} from '../../src/api/OneToOneConversationsApiClient.js'
 import type {OneToOneConversationResponse} from '../../src/api/response/OneToOneConversationResponse.js'
-import {InvalidParameterError} from '../../src/exception/WireException.js'
+import {InvalidParameterError, KeyPackagesUnavailableError} from '../../src/exception/WireException.js'
 import {TypingStatus} from '../../src/model/conversation/TypingStatus.js'
 
 describe('ConversationService', () => {
@@ -97,7 +97,9 @@ describe('ConversationService', () => {
       establishMlsConversation: vi.fn(),
       wipeConversation: vi.fn(),
       removeClientsFromMlsConversation: vi.fn(),
-      addClientsToMlsConversation: vi.fn()
+      addClientsToMlsConversation: vi.fn(),
+      claimKeyPackages: vi.fn(),
+      addClaimedClientsToMlsConversation: vi.fn()
     } as any
 
     mockUserService = {
@@ -1736,6 +1738,16 @@ describe('ConversationService', () => {
   describe('createOneToOne', () => {
     const OTHER_USER_ID: QualifiedId = {id: 'other-user-id', domain: 'wire.com'}
 
+    const CLAIMED = {keyPackages: [new Uint8Array([1])], successUsers: [OTHER_USER_ID], failedUsers: []}
+
+    const mockSuccessfulClaim = () => {
+      vi.mocked(mockCoreCryptoService.claimKeyPackages).mockResolvedValue(CLAIMED)
+      vi.mocked(mockCoreCryptoService.addClaimedClientsToMlsConversation).mockResolvedValue({
+        membersAdded: [OTHER_USER_ID],
+        membersFailedToAdd: []
+      })
+    }
+
     const buildOneToOneResponse = (): OneToOneConversationResponse =>
       ({
         conversation: {
@@ -1796,18 +1808,14 @@ describe('ConversationService', () => {
       const response = buildOneToOneResponse()
       vi.mocked((mockOneToOneConversationsApiClient as any).getOneToOneConversation).mockResolvedValue(response)
       vi.mocked(mockCoreCryptoService.establishMlsConversation).mockResolvedValue(undefined)
-      vi.mocked((mockCoreCryptoService as any).addClientsToMlsConversation).mockResolvedValue({
-        membersAdded: [OTHER_USER_ID],
-        membersFailedToAdd: []
-      })
+      mockSuccessfulClaim()
 
       const result = await conversationService.createOneToOne(OTHER_USER_ID)
 
       expect((mockOneToOneConversationsApiClient as any).getOneToOneConversation).toHaveBeenCalledWith(OTHER_USER_ID)
       expect(mockCoreCryptoService.establishMlsConversation).toHaveBeenCalledWith(MLS_GROUP_ID, response.public_keys)
-      expect((mockCoreCryptoService as any).addClientsToMlsConversation).toHaveBeenCalledWith(MLS_GROUP_ID, [
-        OTHER_USER_ID
-      ])
+      expect(mockCoreCryptoService.claimKeyPackages).toHaveBeenCalledWith([OTHER_USER_ID])
+      expect(mockCoreCryptoService.addClaimedClientsToMlsConversation).toHaveBeenCalledWith(MLS_GROUP_ID, CLAIMED)
       expect(mockConversationRepository.save).toHaveBeenCalled()
       expect(result).toEqual(new QualifiedId(CONVERSATION_ID.id, CONVERSATION_ID.domain))
     })
@@ -1818,10 +1826,7 @@ describe('ConversationService', () => {
       const response = buildOneToOneResponse()
       vi.mocked((mockOneToOneConversationsApiClient as any).getOneToOneConversation).mockResolvedValue(response)
       vi.mocked(mockCoreCryptoService.establishMlsConversation).mockResolvedValue(undefined)
-      vi.mocked((mockCoreCryptoService as any).addClientsToMlsConversation).mockResolvedValue({
-        membersAdded: [OTHER_USER_ID],
-        membersFailedToAdd: []
-      })
+      mockSuccessfulClaim()
 
       const result = await conversationService.createOneToOne(OTHER_USER_ID)
 
@@ -1847,29 +1852,24 @@ describe('ConversationService', () => {
       ])
     })
 
-    it('should only persist members successfully claimed by CoreCrypto', async () => {
+    it.each([
+      ['the claim request fails', [OTHER_USER_ID]],
+      ['the claim response is empty', []]
+    ])('should throw and create nothing when %s', async (_, failedUsers) => {
       vi.mocked((mockConversationRepository as any).findOneToOneByNameAndDomain).mockReturnValue(null)
-
-      const response = buildOneToOneResponse()
-      vi.mocked((mockOneToOneConversationsApiClient as any).getOneToOneConversation).mockResolvedValue(response)
-      vi.mocked(mockCoreCryptoService.establishMlsConversation).mockResolvedValue(undefined)
-      vi.mocked((mockCoreCryptoService as any).addClientsToMlsConversation).mockResolvedValue({
-        membersAdded: [],
-        membersFailedToAdd: [OTHER_USER_ID]
+      vi.mocked(mockOneToOneConversationsApiClient.getOneToOneConversation).mockResolvedValue(buildOneToOneResponse())
+      vi.mocked(mockCoreCryptoService.claimKeyPackages).mockResolvedValue({
+        keyPackages: [],
+        successUsers: [],
+        failedUsers
       })
 
-      await conversationService.createOneToOne(OTHER_USER_ID)
+      await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toThrow(KeyPackagesUnavailableError)
 
-      expect(mockConversationMemberRepository.saveMany).toHaveBeenCalledWith([
-        {
-          userId: SELF_USER_ID.id,
-          userDomain: SELF_USER_ID.domain,
-          conversationId: CONVERSATION_ID.id,
-          conversationDomain: CONVERSATION_ID.domain,
-          role: 'wire_admin',
-          creationDate: null
-        }
-      ])
+      expect(mockCoreCryptoService.establishMlsConversation).not.toHaveBeenCalled()
+      expect(mockCoreCryptoService.addClaimedClientsToMlsConversation).not.toHaveBeenCalled()
+      expect(mockConversationRepository.save).not.toHaveBeenCalled()
+      expect(mockConversationMemberRepository.saveMany).not.toHaveBeenCalled()
     })
 
     it('should propagate error and skip local persistence when API call fails', async () => {

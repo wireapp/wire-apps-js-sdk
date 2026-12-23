@@ -24,6 +24,7 @@ import {
   ConversationRole,
   DeletedMessage,
   type Image,
+  KeyPackagesUnavailableError,
   Location,
   obfuscateId,
   Ping,
@@ -413,7 +414,14 @@ export class SampleCommandHandler {
       return
     }
 
-    await this.manager.createOneToOneConversation(new QualifiedId(userId, domain))
+    try {
+      await this.manager.createOneToOneConversation(new QualifiedId(userId, domain))
+    } catch (error) {
+      if (!(error instanceof KeyPackagesUnavailableError)) throw error
+      this.appLogger?.warn(
+        `[Sample App] 1-1 conversation not created, the user may not have logged in yet. userId: ${obfuscateId(userId)}`
+      )
+    }
   }
 
   private async processTestDeletedMessage(conversationId: QualifiedId): Promise<void> {
