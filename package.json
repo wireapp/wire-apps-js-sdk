@@ -106,7 +106,7 @@
     "vitest": "^4.1.10"
   },
   "dependencies": {
-    "@ubjs/core": "0.31.0-3",
+    "@ubjs/core": "0.31.0-6",
     "@ubjs/node": "0.31.0-3",
     "@wireapp/core-crypto": "^10.3.0",
     "bazinga64": "^6.5.13",
@@ -116,6 +116,6 @@
     "protobufjs": "^8.7.1",
     "reflect-metadata": "^0.2.2",
     "tsyringe": "^4.10.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.4"
   }
 }

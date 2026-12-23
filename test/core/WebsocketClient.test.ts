@@ -14,8 +14,11 @@
  * along with this program. If not, see http://www.gnu.org/licenses/.
  */
 
-import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
+import {Agent as HttpAgent} from 'node:http'
+import {Agent as HttpsAgent} from 'node:https'
 import {WebSocket} from 'ws'
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
+import {WireAppSdk} from '../../src/WireAppSdk.js'
 import {WebSocketClient} from '../../src/core/WebSocketClient.js'
 import {HttpClient} from '../../src/core/HttpClient.js'
 import {EventRouter} from '../../src/core/event/EventRouter.js'
@@ -129,6 +132,68 @@ const stopClient = async (client: WebSocketClient, connectPromise: Promise<void>
 }
 
 describe('WebSocketClient', () => {
+  describe('proxy configuration', () => {
+    beforeEach(() => {
+      for (const name of ['HTTPS_PROXY', 'HTTP_PROXY', 'NO_PROXY', 'https_proxy', 'http_proxy', 'no_proxy']) {
+        vi.stubEnv(name, undefined)
+      }
+    })
+
+    afterEach(() => vi.unstubAllEnvs())
+
+    it.each([
+      ['https://wire.com', 'HTTPS_PROXY', HttpsAgent],
+      ['ws://wire.com', 'HTTP_PROXY', HttpAgent]
+    ] as const)('uses the native proxy agent for %s', async (host, variable, Agent) => {
+      vi.stubEnv(variable, 'http://proxy.example.com:8080')
+      vi.stubEnv('NO_PROXY', 'localhost,wire.com')
+      const client = new WebSocketClient(
+        host,
+        mockHttpClient,
+        mockNotificationsService,
+        mockAppProperties,
+        mockEventRouter,
+        'MyApp/1.0'
+      )
+      const loop = client.connect()
+      await flushPromises()
+      const options = vi.mocked(WebSocket).mock.calls[0]![1] as WebSocket.ClientOptions
+      expect(options.agent).toBeInstanceOf(Agent)
+      expect(options.handshakeTimeout).toBe(30_000)
+      expect(options.headers).toEqual({'User-Agent': 'MyApp/1.0'})
+      expect(options.agent).toHaveProperty('options.proxyEnv', {
+        [variable]: 'http://proxy.example.com:8080',
+        NO_PROXY: 'localhost,wire.com'
+      })
+      await stopClient(client, loop)
+    })
+
+    it('uses direct connections by default and rechecks lowercase proxy settings on reconnect', async () => {
+      vi.useFakeTimers()
+      vi.stubEnv('HTTP_PROXY', 'http://plain.example.com')
+      const client = makeClient()
+      const loop = client.connect()
+      await flushPromises()
+      expect(WebSocket).toHaveBeenCalledWith(expect.any(String), {
+        handshakeTimeout: 30_000,
+        headers: {'User-Agent': 'MyApp/1.0'}
+      })
+      vi.stubEnv('HTTPS_PROXY', 'http://other.example.com')
+      vi.stubEnv('https_proxy', 'http://proxy.example.com')
+      vi.stubEnv('no_proxy', 'localhost')
+      mockWebSocket.onclose!()
+      await vi.advanceTimersByTimeAsync(1000)
+      const options = vi.mocked(WebSocket).mock.calls[1]![1] as WebSocket.ClientOptions
+      expect(options.handshakeTimeout).toBe(30_000)
+      expect(options.headers).toEqual({'User-Agent': 'MyApp/1.0'})
+      expect(options.agent).toHaveProperty('options.proxyEnv', {
+        HTTPS_PROXY: 'http://proxy.example.com',
+        NO_PROXY: 'localhost'
+      })
+      await stopClient(client, loop)
+    })
+  })
+
   describe('syncMissedNotifications', () => {
     it('should route all notifications from a single page', async () => {
       const notifications = [makeNotification(NOTIFICATION_ID_1), makeNotification(NOTIFICATION_ID_2)]
@@ -541,6 +606,20 @@ describe('WebSocketClient', () => {
   })
 
   describe('reconnection', () => {
+    it('masks access tokens while preserving the rest of the connection error', async () => {
+      vi.mocked(WebSocket).mockImplementationOnce(function () {
+        throw new Error('Failed wss://wire.com/await?access_token=abc%2F123&client=42&access_token=secret')
+      })
+      const client = makeClient()
+      const loop = client.connect()
+      await flushPromises()
+      client.close()
+      await loop
+      expect(console.error).toHaveBeenCalledWith(
+        '[ERROR] [WebSocketClient] Connection error: Failed wss://wire.com/await?access_token=****&client=42&access_token=****'
+      )
+    })
+
     it('should reconnect after an unexpected close', async () => {
       vi.useFakeTimers()
 
@@ -565,7 +644,10 @@ describe('WebSocketClient', () => {
       // A new socket should have been created
       expect(mockWebSocket).not.toBe(firstSocket)
       for (const attempt of [1, 2]) {
-        expect(WebSocket).toHaveBeenNthCalledWith(attempt, expect.any(String), {headers: {'User-Agent': 'MyApp/1.0'}})
+        expect(WebSocket).toHaveBeenNthCalledWith(attempt, expect.any(String), {
+          handshakeTimeout: 30_000,
+          headers: {'User-Agent': 'MyApp/1.0'}
+        })
       }
 
       await stopClient(client, connectPromise)
@@ -622,10 +704,13 @@ describe('WebSocketClient', () => {
       const connectPromise = client.connect()
       await flushPromises()
 
+      const listener = {onConnected: vi.fn(), onDisconnected: vi.fn()}
+      client.setBackendConnectionListener(listener)
       // Initial connection fails immediately (no onopen)
       mockWebSocket.onclose!()
 
       for (const seconds of [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]) {
+        expect(listener.onDisconnected).not.toHaveBeenCalled()
         const previous = mockWebSocket
         await vi.advanceTimersByTimeAsync(seconds * 1000 - 1)
         expect(mockWebSocket).toBe(previous)
@@ -634,8 +719,44 @@ describe('WebSocketClient', () => {
         mockWebSocket.onclose!()
       }
 
-      // connect() loop should have exited cleanly
       await expect(connectPromise).resolves.toBeUndefined()
+      expect(listener.onDisconnected).toHaveBeenCalledOnce()
+      expect(mockWebSocket.close).toHaveBeenCalledBefore(listener.onDisconnected)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('stops listening before the final disconnect callback and allows an immediate restart', async () => {
+      vi.useFakeTimers()
+      const client = makeClient()
+      const replenisher = {start: vi.fn(), stop: vi.fn()}
+      const sdk = Object.assign(Object.create(WireAppSdk.prototype), {
+        webSocketClient: client,
+        keyPackageReplenisher: replenisher,
+        conversationService: {establishOrRejoinConversations: vi.fn()},
+        logger: {info: vi.fn(), error: vi.fn()}
+      }) as WireAppSdk
+      const onDisconnected = vi
+        .fn()
+        .mockImplementationOnce(() => {})
+        .mockImplementationOnce(() => sdk.startListening())
+      sdk.setBackendConnectionListener({onConnected: vi.fn(), onDisconnected})
+      await sdk.startListening()
+      await mockWebSocket.onopen!()
+      const first = mockWebSocket
+      first.onclose!()
+      expect(onDisconnected).toHaveBeenCalledOnce()
+      expect(replenisher.stop).not.toHaveBeenCalled()
+
+      vi.mocked(mockHttpClient.refreshAccessToken).mockRejectedValue(new Error('offline'))
+      await vi.advanceTimersByTimeAsync(1_023_000)
+      expect(onDisconnected).toHaveBeenCalledTimes(2)
+      expect(replenisher.stop).toHaveBeenCalledOnce()
+      expect(replenisher.stop.mock.invocationCallOrder[0]).toBeLessThan(onDisconnected.mock.invocationCallOrder[1]!)
+      expect(first.close.mock.invocationCallOrder[0]).toBeLessThan(onDisconnected.mock.invocationCallOrder[1]!)
+      expect(replenisher.start).toHaveBeenCalledTimes(2)
+      sdk.stopListening()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(onDisconnected).toHaveBeenCalledTimes(2)
     })
 
     it('should stop cleanly when close() is called during backoff delay', async () => {
@@ -670,7 +791,12 @@ describe('WebSocketClient', () => {
       await mockWebSocket.onopen!()
 
       // onerror is always followed by onclose in the WebSocket protocol
-      mockWebSocket.onerror!(new Event('error'))
+      mockWebSocket.onerror!(
+        Object.assign(new Event('error'), {message: 'Failed wss://wire.com/await?client=42&access_token=secret'})
+      )
+      expect(console.error).toHaveBeenCalledWith(
+        '[ERROR] [WebSocketClient] WebSocket error: Failed wss://wire.com/await?client=42&access_token=****'
+      )
       mockWebSocket.onclose!()
 
       // Advance past backoff

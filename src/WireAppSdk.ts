@@ -209,15 +209,14 @@ export class WireAppSdk {
     this.isWebSocketRunning = true
 
     const webSocketLoop = this.webSocketClient
-      .connect()
+      .connect(() => this.stopListening())
       .catch((exception) => this.logger.error('WebSocket connection loop failed', exception))
     this.webSocketLoop = webSocketLoop
     void webSocketLoop.finally(() => {
       if (this.webSocketLoop !== webSocketLoop) return
 
       this.webSocketLoop = undefined
-      this.keyPackageReplenisher?.stop()
-      this.isWebSocketRunning = false
+      if (this.isWebSocketRunning) this.stopListening()
     })
 
     await this.conversationService.establishOrRejoinConversations()
