@@ -14,6 +14,10 @@ updates:
       timezone: 'Europe/Berlin'
     cooldown:
       default-days: 7
+    ignore:
+      # @ubjs/* must match the version the @wireapp/core-crypto bindings were generated with.
+      # Newer versions build and pass the unit tests but break at runtime, so only bump them with core-crypto.
+      - dependency-name: '@ubjs/*'
 
   - package-ecosystem: 'npm'
     directory: '/sample'
