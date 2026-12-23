@@ -16,6 +16,7 @@
 
 import {describe, expect, it, vi} from 'vitest'
 import {MlsService} from '../../src/api/MlsService.js'
+import {QualifiedId} from '../../src/model/QualifiedId.js'
 import type {MlsApiClient} from '../../src/api/MlsApiClient.js'
 
 describe('MlsService', () => {
@@ -27,5 +28,20 @@ describe('MlsService', () => {
 
     await expect(service.getAvailableKeyPackageCount(1)).resolves.toBe(42)
     expect(mlsApiClient.getAvailableKeyPackageCount).toHaveBeenCalledWith('0x0001')
+  })
+
+  it('should keep the first error when claiming key packages fails', async () => {
+    const firstError = new Error('first')
+    const mlsApiClient = {
+      claimKeyPackages: vi.fn().mockRejectedValueOnce(firstError).mockRejectedValueOnce(new Error('second'))
+    } as any as MlsApiClient
+    const users = [new QualifiedId('user-1', 'wire.com'), new QualifiedId('user-2', 'wire.com')]
+
+    await expect(new MlsService(mlsApiClient).claimKeyPackages(users, 1)).resolves.toEqual({
+      keyPackages: [],
+      successUsers: [],
+      failedUsers: users,
+      firstError
+    })
   })
 })

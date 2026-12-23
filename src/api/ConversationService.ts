@@ -29,6 +29,7 @@ import type {ConversationMemberOtherResponse} from './model/ConversationMemberOt
 import {LoggerFactory} from '../utils/logger/LoggerFactory.js'
 import {AppProperties} from '../service/AppProperties.js'
 import {CryptoProtocol} from '../model/CryptoProtocol.js'
+import type {ClaimedKeyPackagesResult} from '../model/ClaimedKeyPackagesResult.js'
 import {CoreCryptoService} from '../core/CoreCryptoService.js'
 import {ConversationRole} from '../model/conversation/ConversationRole.js'
 import {TeamsApiClient} from './TeamsApiClient.js'
@@ -49,6 +50,7 @@ import {GroupConversationType} from '../model/conversation/GroupConversationType
 import type {OneToOneConversationResponse} from './response/OneToOneConversationResponse.js'
 import {OneToOneConversationsApiClient} from './OneToOneConversationsApiClient.js'
 import {
+  CryptographicSystemError,
   ForbiddenError,
   InvalidParameterError,
   KeyPackagesUnavailableError,
@@ -110,12 +112,18 @@ export class ConversationService {
       await this.oneToOneConversationsApiClient.getOneToOneConversation(withUser)
     const conversationResponse = oneToOneConversationResponse.conversation
 
+    // Claimed key packages are used up, so check the other requirement first.
+    await this.coreCryptoService.getRequiredRemovalKey(
+      conversationResponse.group_id,
+      oneToOneConversationResponse.public_keys
+    )
+
     // Claim before establishing the MLS group, otherwise a user without key packages leaves behind
     // a group that contains only the app and blocks any later attempt.
     const claimedKeyPackagesResult = await this.coreCryptoService.claimKeyPackages([withUser])
     if (claimedKeyPackagesResult.keyPackages.length === 0) {
       this.logger.warn(`OneToOne conversation not created, no key packages could be claimed. userId: ${withUser}`)
-      throw new KeyPackagesUnavailableError()
+      throw new KeyPackagesUnavailableError(undefined, claimedKeyPackagesResult.firstError)
     }
 
     // Handle CoreCrypto and local database operations
@@ -123,13 +131,41 @@ export class ConversationService {
       conversationResponse.group_id,
       oneToOneConversationResponse.public_keys
     )
-    const {membersAdded} = await this.coreCryptoService.addClaimedClientsToMlsConversation(
-      conversationResponse.group_id,
-      claimedKeyPackagesResult
-    )
+    const membersAdded = await this.addUserToOneToOneOrWipe(conversationResponse.group_id, claimedKeyPackagesResult)
     await this.saveConversationWithAddedMembers(conversationResponse, membersAdded)
 
     return new QualifiedId(conversationResponse.qualified_id.id, conversationResponse.qualified_id.domain)
+  }
+
+  /**
+   * Adds the user to the newly established MLS group. If that fails, removes the local group again,
+   * otherwise it would block any later attempt to create the conversation.
+   */
+  private async addUserToOneToOneOrWipe(
+    mlsGroupId: string,
+    claimedKeyPackagesResult: ClaimedKeyPackagesResult
+  ): Promise<QualifiedId[]> {
+    try {
+      const {membersAdded} = await this.coreCryptoService.addClaimedClientsToMlsConversation(
+        mlsGroupId,
+        claimedKeyPackagesResult
+      )
+      // CoreCrypto does not always report a commit rejected by the backend, but the epoch only advances if it was accepted.
+      if ((await this.coreCryptoService.conversationEpoch(mlsGroupId)) === 0n) {
+        throw new CryptographicSystemError('The commit adding the user was not accepted.')
+      }
+      return membersAdded
+    } catch (exception) {
+      this.logger.error(`Failed to add the user to the OneToOne conversation. mlsGroupId: ${obfuscateId(mlsGroupId)}`)
+      try {
+        if (await this.coreCryptoService.conversationExists(mlsGroupId)) {
+          await this.coreCryptoService.wipeConversation(mlsGroupId)
+        }
+      } catch (wipeException) {
+        this.logger.error(`Failed to wipe the MLS group. mlsGroupId: ${obfuscateId(mlsGroupId)}`, wipeException)
+      }
+      throw new CryptographicSystemError('Failed to create the 1:1 conversation.', exception as Error)
+    }
   }
 
   private getOneToOneConversationNameByUserId(userId: QualifiedId): string {

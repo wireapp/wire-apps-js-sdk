@@ -34,7 +34,11 @@ import {UserService} from '../../src/api/UserService.js'
 import {CryptoClientId} from '../../src/model/CryptoClientId.js'
 import type {OneToOneConversationsApiClient} from '../../src/api/OneToOneConversationsApiClient.js'
 import type {OneToOneConversationResponse} from '../../src/api/response/OneToOneConversationResponse.js'
-import {InvalidParameterError, KeyPackagesUnavailableError} from '../../src/exception/WireException.js'
+import {
+  CryptographicSystemError,
+  InvalidParameterError,
+  KeyPackagesUnavailableError
+} from '../../src/exception/WireException.js'
 import {TypingStatus} from '../../src/model/conversation/TypingStatus.js'
 
 describe('ConversationService', () => {
@@ -99,7 +103,9 @@ describe('ConversationService', () => {
       removeClientsFromMlsConversation: vi.fn(),
       addClientsToMlsConversation: vi.fn(),
       claimKeyPackages: vi.fn(),
-      addClaimedClientsToMlsConversation: vi.fn()
+      addClaimedClientsToMlsConversation: vi.fn(),
+      getRequiredRemovalKey: vi.fn(),
+      conversationEpoch: vi.fn().mockResolvedValue(1n)
     } as any
 
     mockUserService = {
@@ -1870,6 +1876,80 @@ describe('ConversationService', () => {
       expect(mockCoreCryptoService.addClaimedClientsToMlsConversation).not.toHaveBeenCalled()
       expect(mockConversationRepository.save).not.toHaveBeenCalled()
       expect(mockConversationMemberRepository.saveMany).not.toHaveBeenCalled()
+    })
+
+    it('should pass on the original error when the claim request fails', async () => {
+      const firstError = new Error('network error')
+      vi.mocked(mockOneToOneConversationsApiClient.getOneToOneConversation).mockResolvedValue(buildOneToOneResponse())
+      vi.mocked(mockCoreCryptoService.claimKeyPackages).mockResolvedValue({
+        keyPackages: [],
+        successUsers: [],
+        failedUsers: [OTHER_USER_ID],
+        firstError
+      })
+
+      await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toMatchObject({
+        name: 'KeyPackagesUnavailableError',
+        cause: firstError
+      })
+    })
+
+    it('should not claim key packages when there is no removal key', async () => {
+      vi.mocked(mockOneToOneConversationsApiClient.getOneToOneConversation).mockResolvedValue(buildOneToOneResponse())
+      vi.mocked(mockCoreCryptoService.getRequiredRemovalKey).mockRejectedValue(new Error('No Public Keys found'))
+
+      await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toThrow('No Public Keys found')
+
+      expect(mockCoreCryptoService.claimKeyPackages).not.toHaveBeenCalled()
+      expect(mockCoreCryptoService.establishMlsConversation).not.toHaveBeenCalled()
+    })
+
+    describe('when the user cannot be added to the MLS group', () => {
+      beforeEach(() => {
+        vi.mocked(mockOneToOneConversationsApiClient.getOneToOneConversation).mockResolvedValue(buildOneToOneResponse())
+        vi.mocked(mockCoreCryptoService.conversationExists).mockResolvedValue(true)
+        mockSuccessfulClaim()
+      })
+
+      it('should wipe the group and save nothing when adding throws', async () => {
+        const cause = new Error('commit failed')
+        vi.mocked(mockCoreCryptoService.addClaimedClientsToMlsConversation).mockRejectedValue(cause)
+
+        await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toMatchObject({
+          name: 'CryptographicSystemError',
+          cause
+        })
+
+        expect(mockCoreCryptoService.wipeConversation).toHaveBeenCalledWith(MLS_GROUP_ID)
+        expect(mockConversationRepository.save).not.toHaveBeenCalled()
+      })
+
+      it('should wipe the group and save nothing when the epoch did not advance', async () => {
+        vi.mocked(mockCoreCryptoService.conversationEpoch).mockResolvedValue(0n)
+
+        await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toThrow(CryptographicSystemError)
+
+        expect(mockCoreCryptoService.wipeConversation).toHaveBeenCalledWith(MLS_GROUP_ID)
+        expect(mockConversationRepository.save).not.toHaveBeenCalled()
+      })
+
+      it('should still report the original error when wiping fails', async () => {
+        const cause = new Error('commit failed')
+        vi.mocked(mockCoreCryptoService.addClaimedClientsToMlsConversation).mockRejectedValue(cause)
+        vi.mocked(mockCoreCryptoService.wipeConversation).mockRejectedValue(new Error('wipe failed'))
+
+        await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toMatchObject({cause})
+      })
+    })
+
+    it('should not wipe the group when establishing it fails because it already exists', async () => {
+      vi.mocked(mockOneToOneConversationsApiClient.getOneToOneConversation).mockResolvedValue(buildOneToOneResponse())
+      mockSuccessfulClaim()
+      vi.mocked(mockCoreCryptoService.establishMlsConversation).mockRejectedValue(new Error('already exists'))
+
+      await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toThrow('already exists')
+
+      expect(mockCoreCryptoService.wipeConversation).not.toHaveBeenCalled()
     })
 
     it('should propagate error and skip local persistence when API call fails', async () => {

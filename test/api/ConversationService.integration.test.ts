@@ -93,7 +93,9 @@ describe('ConversationService Integration', () => {
       wipeConversation: vi.fn(),
       addClientsToMlsConversation: vi.fn(),
       claimKeyPackages: vi.fn(),
-      addClaimedClientsToMlsConversation: vi.fn()
+      addClaimedClientsToMlsConversation: vi.fn(),
+      getRequiredRemovalKey: vi.fn(),
+      conversationEpoch: vi.fn().mockResolvedValue(1n)
     } as any
 
     mockUserService = {

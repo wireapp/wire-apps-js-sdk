@@ -148,7 +148,9 @@ export class WireApplicationManager {
    *
    * @param userId the user to create the conversation with
    * @returns the id of the 1:1 conversation
-   * @throws {KeyPackagesUnavailableError} if no key packages could be claimed for the user
+   * @throws {KeyPackagesUnavailableError} if no key packages could be claimed for the user. `cause` is only set
+   * when the claim request itself failed, e.g. because of a network error.
+   * @throws {CryptographicSystemError} if the user could not be added to the conversation
    */
   async createOneToOneConversation(userId: QualifiedId): Promise<QualifiedId> {
     this.logger.debug(`App requested to create a oneToOne conversation with userId: ${userId}`)

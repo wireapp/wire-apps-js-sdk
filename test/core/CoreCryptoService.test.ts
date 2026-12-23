@@ -573,6 +573,16 @@ describe('CoreCryptoService', () => {
     })
   })
 
+  describe('claimKeyPackages', () => {
+    it('should throw when the ciphersuite is not initialized', async () => {
+      // when / then
+      await expect(service.claimKeyPackages([new QualifiedId('user-1', 'wire.com')])).rejects.toThrow(
+        'CoreCryptoClient is not initialized.'
+      )
+      expect(mockMlsService.claimKeyPackages).not.toHaveBeenCalled()
+    })
+  })
+
   describe('addClientsToMlsConversation', () => {
     const MEMBERS = [{id: 'user-1', domain: 'wire.com'}] as any
 
