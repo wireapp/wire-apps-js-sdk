@@ -112,18 +112,12 @@ export class ConversationService {
       await this.oneToOneConversationsApiClient.getOneToOneConversation(withUser)
     const conversationResponse = oneToOneConversationResponse.conversation
 
-    // Claimed key packages are used up, so check the other requirement first.
-    await this.coreCryptoService.getRequiredRemovalKey(
-      conversationResponse.group_id,
-      oneToOneConversationResponse.public_keys
-    )
-
     // Claim before establishing the MLS group, otherwise a user without key packages leaves behind
     // a group that contains only the app and blocks any later attempt.
     const claimedKeyPackagesResult = await this.coreCryptoService.claimKeyPackages([withUser])
     if (claimedKeyPackagesResult.keyPackages.length === 0) {
       this.logger.warn(`OneToOne conversation not created, no key packages could be claimed. userId: ${withUser}`)
-      throw new KeyPackagesUnavailableError(undefined, claimedKeyPackagesResult.firstError)
+      throw new KeyPackagesUnavailableError()
     }
 
     // Handle CoreCrypto and local database operations
@@ -150,6 +144,7 @@ export class ConversationService {
         mlsGroupId,
         claimedKeyPackagesResult
       )
+      // TODO: Remove this check once CoreCryptoMlsTransport throws the error type CoreCrypto expects.
       // CoreCrypto does not always report a commit rejected by the backend, but the epoch only advances if it was accepted.
       if ((await this.coreCryptoService.conversationEpoch(mlsGroupId)) === 0n) {
         throw new CryptographicSystemError('The commit adding the user was not accepted.')

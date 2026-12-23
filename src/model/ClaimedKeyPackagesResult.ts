@@ -20,6 +20,4 @@ export interface ClaimedKeyPackagesResult {
   keyPackages: Uint8Array[]
   successUsers: QualifiedId[]
   failedUsers: QualifiedId[]
-  /** The first error raised by a claim request, if any failed. */
-  firstError?: Error
 }

@@ -104,7 +104,6 @@ describe('ConversationService', () => {
       addClientsToMlsConversation: vi.fn(),
       claimKeyPackages: vi.fn(),
       addClaimedClientsToMlsConversation: vi.fn(),
-      getRequiredRemovalKey: vi.fn(),
       conversationEpoch: vi.fn().mockResolvedValue(1n)
     } as any
 
@@ -1876,32 +1875,6 @@ describe('ConversationService', () => {
       expect(mockCoreCryptoService.addClaimedClientsToMlsConversation).not.toHaveBeenCalled()
       expect(mockConversationRepository.save).not.toHaveBeenCalled()
       expect(mockConversationMemberRepository.saveMany).not.toHaveBeenCalled()
-    })
-
-    it('should pass on the original error when the claim request fails', async () => {
-      const firstError = new Error('network error')
-      vi.mocked(mockOneToOneConversationsApiClient.getOneToOneConversation).mockResolvedValue(buildOneToOneResponse())
-      vi.mocked(mockCoreCryptoService.claimKeyPackages).mockResolvedValue({
-        keyPackages: [],
-        successUsers: [],
-        failedUsers: [OTHER_USER_ID],
-        firstError
-      })
-
-      await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toMatchObject({
-        name: 'KeyPackagesUnavailableError',
-        cause: firstError
-      })
-    })
-
-    it('should not claim key packages when there is no removal key', async () => {
-      vi.mocked(mockOneToOneConversationsApiClient.getOneToOneConversation).mockResolvedValue(buildOneToOneResponse())
-      vi.mocked(mockCoreCryptoService.getRequiredRemovalKey).mockRejectedValue(new Error('No Public Keys found'))
-
-      await expect(conversationService.createOneToOne(OTHER_USER_ID)).rejects.toThrow('No Public Keys found')
-
-      expect(mockCoreCryptoService.claimKeyPackages).not.toHaveBeenCalled()
-      expect(mockCoreCryptoService.establishMlsConversation).not.toHaveBeenCalled()
     })
 
     describe('when the user cannot be added to the MLS group', () => {

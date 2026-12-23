@@ -269,20 +269,6 @@ export class CoreCryptoService {
     this.logger.debug(`Removed ${clientIds.length} clients from MLS group id: ${obfuscateId(mlsGroupId)}`)
   }
 
-  /**
-   * @throws {MissingParameterError} if there is no removal key, without which the conversation cannot be created
-   */
-  async getRequiredRemovalKey(mlsGroupId: string, mlsPublicKeysResponse?: MlsPublicKeysResponse): Promise<Uint8Array> {
-    const cipherSuite = CoreCryptoClient.getMlsCiphersuiteName(this.getDefaultCiphersuiteCode())
-    const removalKey = await this.mlsService.getRemovalKey(cipherSuite, mlsPublicKeysResponse)
-    if (removalKey == null) {
-      throw new MissingParameterError(
-        `No Public Keys found, skipping creating a conversation. mlsGroupId: ${obfuscateId(mlsGroupId)}`
-      )
-    }
-    return removalKey
-  }
-
   async establishMlsConversation(
     mlsGroupId: string,
     mlsPublicKeysResponse?: MlsPublicKeysResponse // Exists only for 1-1 conversations
@@ -291,7 +277,13 @@ export class CoreCryptoService {
       throw new MissingParameterError('mlsGroupId is required to establish an MLS conversation.')
     }
 
-    const removalKey = await this.getRequiredRemovalKey(mlsGroupId, mlsPublicKeysResponse)
+    const cipherSuite = CoreCryptoClient.getMlsCiphersuiteName(this.defaultCiphersuiteCode!)
+    const removalKey = await this.mlsService.getRemovalKey(cipherSuite, mlsPublicKeysResponse)
+    if (removalKey == null) {
+      throw new MissingParameterError(
+        `No Public Keys found, skipping creating a conversation. mlsGroupId: ${obfuscateId(mlsGroupId)}`
+      )
+    }
 
     try {
       this.logger.debug(`Creating MLS conversation in CoreCrypto. mlsGroupId: ${obfuscateId(mlsGroupId)}`)

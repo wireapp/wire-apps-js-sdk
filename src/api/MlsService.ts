@@ -59,7 +59,6 @@ export class MlsService {
     const claimedKeyPackages: KeyPackage[] = []
     const successUsers: QualifiedId[] = []
     const failedUsers: QualifiedId[] = []
-    let firstError: Error | undefined
 
     const ciphersuiteHex = this.toHexString(ciphersuite)
 
@@ -75,7 +74,6 @@ export class MlsService {
         // Ignoring when claiming key packages fails for a user
         // as for now there is no retry
         failedUsers.push(user)
-        firstError ??= exception as Error
         this.logger.error(`Error when claiming key packages for userId: ${obfuscateId(user.id)}: ${exception}`)
       }
     }
@@ -85,8 +83,7 @@ export class MlsService {
         return Decoder.fromBase64(claimedKeyPackage.key_package).asBytes
       }),
       successUsers: successUsers,
-      failedUsers: failedUsers,
-      ...(firstError && {firstError})
+      failedUsers: failedUsers
     } as ClaimedKeyPackagesResult
   }
 
