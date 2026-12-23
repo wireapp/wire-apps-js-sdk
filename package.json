@@ -114,6 +114,6 @@
     "protobufjs": "^8.7.1",
     "reflect-metadata": "^0.2.2",
     "tsyringe": "^4.10.0",
-    "ws": "^8.21.0"
+    "ws": "^8.23.4"
   }
 }

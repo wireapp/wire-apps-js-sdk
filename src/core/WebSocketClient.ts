@@ -14,9 +14,11 @@
  * along with this program. If not, see http://www.gnu.org/licenses/.
  */
 
+import {Agent as HttpAgent} from 'node:http'
+import {Agent as HttpsAgent} from 'node:https'
 import {HttpClient} from './HttpClient.js'
 import {WIRE_API_HOST} from '../utils/DependencyInjectionTokens.js'
-import {WebSocket as NodeWebSocket} from 'ws'
+import {WebSocket} from 'ws'
 import {EventRouter} from './event/EventRouter.js'
 import {inject, singleton} from 'tsyringe'
 import {LoggerFactory} from '../utils/logger/LoggerFactory.js'
@@ -25,8 +27,6 @@ import {apiDateReviver} from '../utils/ApiDateReviver.js'
 import {NotificationsService} from '../service/NotificationsService.js'
 import {AppProperties} from '../service/AppProperties.js'
 import type {BackendConnectionListener} from './BackendConnectionListener.js'
-
-const getWebSocketImpl = (): typeof WebSocket => (globalThis.WebSocket ?? NodeWebSocket) as typeof WebSocket
 
 /**
  * Handles the WebSocket connection to the backend.
@@ -40,13 +40,19 @@ export class WebSocketClient {
   private webSocket?: WebSocket | undefined
   private processedEventIds = new Set<string>()
   private _connecting = false
-  private _stopped = false
+  private _stopRequested = false
   private _reconnectAttempts = 0
   private backendConnectionListener?: BackendConnectionListener
 
   private static readonly MAX_RECONNECT_ATTEMPTS = 10
   private static readonly BASE_RECONNECT_DELAY_MS = 1_000
-  private static readonly MAX_RECONNECT_DELAY_MS = 30_000
+  private static readonly HANDSHAKE_TIMEOUT_MS = 30_000
+  private static readonly PING_INTERVAL_MS = 30_000
+  private static readonly PONG_TIMEOUT_MS = 10_000
+  private static readonly MAX_MISSED_PONGS = 2
+
+  private cancelBackoff: (() => void) | undefined
+  private stopHeartbeat: (() => void) | undefined
 
   constructor(
     @inject(WIRE_API_HOST) private wireApiHost: string,
@@ -60,27 +66,29 @@ export class WebSocketClient {
     this.backendConnectionListener = listener
   }
 
-  async connect(): Promise<void> {
+  async connect(stopListening: () => void = () => this.close()): Promise<void> {
     if (this._connecting) {
       this.logger.warn('connect() called while already connecting — ignoring')
       return
     }
 
     this._connecting = true
-    this._stopped = false
+    this._stopRequested = false
     this._reconnectAttempts = 0
 
     try {
-      while (!this._stopped) {
+      while (!this._stopRequested) {
         try {
           await this.httpClient.refreshAccessToken()
+          if (this._stopRequested) break
           this.logger.info('Connecting')
           await this.connectWebSocket(this.buildUrl())
         } catch (exception) {
-          this.logger.error('Connection error:', exception)
+          const message = exception instanceof Error ? exception.message : String(exception)
+          this.logger.error(`Connection error: ${this.maskAccessToken(message)}`)
         }
 
-        if (this._stopped) break
+        if (this._stopRequested) break
 
         if (this._reconnectAttempts >= WebSocketClient.MAX_RECONNECT_ATTEMPTS) {
           this.logger.error(
@@ -89,21 +97,34 @@ export class WebSocketClient {
           break
         }
 
-        const delay = Math.min(
-          WebSocketClient.BASE_RECONNECT_DELAY_MS * 2 ** this._reconnectAttempts,
-          WebSocketClient.MAX_RECONNECT_DELAY_MS
-        )
+        const delay = WebSocketClient.BASE_RECONNECT_DELAY_MS * 2 ** this._reconnectAttempts
         this._reconnectAttempts++
         this.logger.info(
           `Reconnecting in ${delay}ms (attempt ${this._reconnectAttempts}/${WebSocketClient.MAX_RECONNECT_ATTEMPTS})`
         )
-        await new Promise<void>((r) => setTimeout(r, delay))
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delay)
+          this.cancelBackoff = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+        })
+        this.cancelBackoff = undefined
       }
     } finally {
       this._connecting = false
     }
 
+    if (!this._stopRequested) {
+      // The websocket stopped because all retries were exhausted, not because the SDK requested it to stop.
+      stopListening()
+      this.notifyListenerOnDisconnected()
+    }
     this.logger.warn('WebSocket connection loop ended')
+  }
+
+  private maskAccessToken(message: string): string {
+    return message.replace(/([?&]access_token=)[^&#\s"']+/gi, '$1****')
   }
 
   private buildUrl(): string {
@@ -119,8 +140,52 @@ export class WebSocketClient {
     return url.toString()
   }
 
+  private startHeartbeat(socket: WebSocket): () => void {
+    let sequence = 0
+    let missedPongs = 0
+    let deadline: ReturnType<typeof setTimeout> | undefined
+
+    const onPong = (data: Buffer) => {
+      if (!deadline || data.toString() !== String(sequence)) return
+      clearTimeout(deadline)
+      deadline = undefined
+      missedPongs = 0
+    }
+
+    socket.on('pong', onPong)
+    const interval = setInterval(() => {
+      if (socket.readyState !== WebSocket.OPEN) return
+      deadline = setTimeout(() => {
+        deadline = undefined
+        if (++missedPongs >= WebSocketClient.MAX_MISSED_PONGS) {
+          this.logger.warn(`WebSocket missed ${missedPongs} consecutive pongs, terminating connection`)
+          socket.terminate()
+        }
+      }, WebSocketClient.PONG_TIMEOUT_MS)
+      socket.ping(String(++sequence))
+    }, WebSocketClient.PING_INTERVAL_MS)
+
+    return () => {
+      clearInterval(interval)
+      clearTimeout(deadline)
+      socket.off('pong', onPong)
+    }
+  }
+
   private async connectWebSocket(webSocketUrl: string): Promise<void> {
-    const webSocket = new (getWebSocketImpl())(webSocketUrl)
+    const options: WebSocket.ClientOptions = {handshakeTimeout: WebSocketClient.HANDSHAKE_TIMEOUT_MS}
+    const secure = webSocketUrl.startsWith('wss:') || webSocketUrl.startsWith('https:')
+    const {https_proxy, HTTPS_PROXY, http_proxy, HTTP_PROXY, no_proxy, NO_PROXY} = process.env
+    const proxy = secure ? https_proxy || HTTPS_PROXY : http_proxy || HTTP_PROXY
+
+    if (proxy) {
+      // Node 22.21+ handles CONNECT and NO_PROXY. Keep unrelated environment values out of the agent.
+      const proxyEnv = {[secure ? 'HTTPS_PROXY' : 'HTTP_PROXY']: proxy, NO_PROXY: no_proxy || NO_PROXY}
+      const agentOptions = {keepAlive: false, proxyEnv}
+      options.agent = secure ? new HttpsAgent(agentOptions) : new HttpAgent(agentOptions)
+    }
+
+    const webSocket = new WebSocket(webSocketUrl, options)
     this.webSocket = webSocket
 
     return new Promise<void>((resolve) => {
@@ -129,6 +194,8 @@ export class WebSocketClient {
       const settle = () => {
         if (settled) return
         settled = true
+        this.stopHeartbeat?.()
+        this.stopHeartbeat = undefined
         resolve()
       }
 
@@ -142,10 +209,10 @@ export class WebSocketClient {
         }
       }
 
-      const messageBuffer: MessageEvent[] = []
+      const messageBuffer: WebSocket.MessageEvent[] = []
       let isSyncing = true
 
-      const processMessage = async (event: MessageEvent) => {
+      const processMessage = async (event: WebSocket.MessageEvent) => {
         if (
           event.data instanceof Blob ||
           event.data instanceof ArrayBuffer ||
@@ -174,6 +241,7 @@ export class WebSocketClient {
         this._reconnectAttempts = 0
         this.logger.info('Websocket Connected')
 
+        this.stopHeartbeat = this.startHeartbeat(webSocket)
         hadConnected = true
         this.notifyListenerOnConnected()
 
@@ -192,7 +260,7 @@ export class WebSocketClient {
         messageBuffer.length = 0
       }
 
-      webSocket.onmessage = async (event: MessageEvent) => {
+      webSocket.onmessage = async (event: WebSocket.MessageEvent) => {
         if (isSyncing) {
           messageBuffer.push(event)
         } else {
@@ -200,8 +268,8 @@ export class WebSocketClient {
         }
       }
 
-      webSocket.onerror = (error) => {
-        this.logger.error('Websocket Error:', error)
+      webSocket.onerror = (event) => {
+        this.logger.error(`WebSocket error: ${this.maskAccessToken(event.message || event.type)}`)
         handleDisconnect()
         settle()
       }
@@ -283,7 +351,10 @@ export class WebSocketClient {
   }
 
   close() {
-    this._stopped = true
+    this._stopRequested = true
+    this.cancelBackoff?.()
+    this.stopHeartbeat?.()
+    this.stopHeartbeat = undefined
     if (this.webSocket) {
       this.webSocket.close()
       this.webSocket = undefined

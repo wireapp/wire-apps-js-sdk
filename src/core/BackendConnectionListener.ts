@@ -37,11 +37,10 @@ export interface BackendConnectionListener {
   onConnected(): void
 
   /**
-   * Called when the SDK loses a connection it had previously established.
-   *
-   * Fires at most once per connection attempt, and only if `onConnected()` was
-   * called for that attempt — a failed initial connect (e.g. timeout) does not
-   * trigger this. The SDK will automatically attempt to reconnect unless stopped.
+   * Called when an established connection closes. The SDK retries unexpected disconnects.
+   * If all retries fail, this fires again after listening has stopped, even if the
+   * initial connection never opened. At that point startListening() can be called again.
+   * Individual failed connection attempts do not trigger this callback.
    */
   onDisconnected(): void
 }
