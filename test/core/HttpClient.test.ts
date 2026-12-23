@@ -45,7 +45,7 @@ const FULL_FLEDGED_ACCESS_TOKEN = 'test-access-token-with-client-id'
 const COOKIE = 'test-cookie'
 const NEW_COOKIE = 'new-test-cookie'
 
-const createHttpClient = (appProperties: AppProperties) => new HttpClient(TEST_API_HOST, appProperties)
+const createHttpClient = (appProperties: AppProperties) => new HttpClient(TEST_API_HOST, appProperties, 'MyApp/1.0')
 
 export const restHandlers = [
   http.post(`${TEST_API_HOST}/v*/access`, ({request, cookies}) => {
@@ -301,10 +301,18 @@ describe('HttpClient', () => {
       vi.mocked(mockAppProperties.getBackendCookie).mockReturnValue(COOKIE)
       const httpClient = createHttpClient(mockAppProperties)
 
+      let userAgent: string | null = null
+      server.use(
+        http.post(`${TEST_API_HOST}/v*/access`, ({request}) => {
+          userAgent = request.headers.get('user-agent')
+        })
+      )
+
       // when
       await httpClient.refreshAccessToken()
 
       // then
+      expect(userAgent).toBe('MyApp/1.0')
       expect(httpClient.getCachedAccessToken()).toEqual(TEST_ACCESS_TOKEN)
     })
 
@@ -448,11 +456,11 @@ describe('HttpClient', () => {
       it('should retry a retryable HTTP status and return the successful response', async () => {
         // given
         const TEST_TRANSIENT_ENDPOINT = 'transient-endpoint'
-        let requestCount = 0
+        const agents: (string | null)[] = []
         server.use(
-          http.get(`${TEST_API_HOST}/v*/${TEST_TRANSIENT_ENDPOINT}`, () => {
-            requestCount++
-            if (requestCount === 1) {
+          http.get(`${TEST_API_HOST}/v*/${TEST_TRANSIENT_ENDPOINT}`, ({request}) => {
+            agents.push(request.headers.get('user-agent'))
+            if (agents.length === 1) {
               return HttpResponse.text('temporary failure', {status: 503})
             }
 
@@ -465,7 +473,7 @@ describe('HttpClient', () => {
         const response = await httpClient.getRequest<{data: string}>(TEST_TRANSIENT_ENDPOINT)
 
         // then
-        expect(requestCount).toBe(2)
+        expect(agents).toEqual(['MyApp/1.0', 'MyApp/1.0'])
         expect(response).toEqual({data: 'example'})
       })
 

@@ -17,7 +17,7 @@
 import {Agent as HttpAgent} from 'node:http'
 import {Agent as HttpsAgent} from 'node:https'
 import {HttpClient} from './HttpClient.js'
-import {WIRE_API_HOST} from '../utils/DependencyInjectionTokens.js'
+import {WIRE_API_HOST, WIRE_USER_AGENT} from '../utils/DependencyInjectionTokens.js'
 import {WebSocket} from 'ws'
 import {EventRouter} from './event/EventRouter.js'
 import {inject, singleton} from 'tsyringe'
@@ -59,7 +59,8 @@ export class WebSocketClient {
     private httpClient: HttpClient,
     private notificationsService: NotificationsService,
     private appProperties: AppProperties,
-    private eventRouter: EventRouter
+    private eventRouter: EventRouter,
+    @inject(WIRE_USER_AGENT) private userAgent: string
   ) {}
 
   setBackendConnectionListener(listener: BackendConnectionListener): void {
@@ -173,7 +174,10 @@ export class WebSocketClient {
   }
 
   private async connectWebSocket(webSocketUrl: string): Promise<void> {
-    const options: WebSocket.ClientOptions = {handshakeTimeout: WebSocketClient.HANDSHAKE_TIMEOUT_MS}
+    const options: WebSocket.ClientOptions = {
+      handshakeTimeout: WebSocketClient.HANDSHAKE_TIMEOUT_MS,
+      headers: {'User-Agent': this.userAgent}
+    }
     const secure = webSocketUrl.startsWith('wss:') || webSocketUrl.startsWith('https:')
     const {https_proxy, HTTPS_PROXY, http_proxy, HTTP_PROXY, no_proxy, NO_PROXY} = process.env
     const proxy = secure ? https_proxy || HTTPS_PROXY : http_proxy || HTTP_PROXY

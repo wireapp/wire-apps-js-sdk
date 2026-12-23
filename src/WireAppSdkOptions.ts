@@ -31,6 +31,12 @@ export interface WireAppSdkOptions {
   storagePath?: string
 
   /**
+   * Application identity prepended to the SDK and runtime User-Agent on HTTP requests
+   * and WebSocket handshakes. Use non-blank printable ASCII, e.g. 'MyApp/1.0.0'.
+   */
+  userAgent?: string
+
+  /**
    * Whether the SDK handles `SIGINT`, `SIGTERM`, `uncaughtException` and `unhandledRejection` by
    * calling {@link WireAppSdk.close} and exiting the process: with code 0 after a signal, and with
    * code 1 after an error or a failed close. Set it to `false` when the host application manages the

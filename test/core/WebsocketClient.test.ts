@@ -110,7 +110,14 @@ afterEach(() => {
 })
 
 const makeClient = () =>
-  new WebSocketClient('https://wire.com', mockHttpClient, mockNotificationsService, mockAppProperties, mockEventRouter)
+  new WebSocketClient(
+    'https://wire.com',
+    mockHttpClient,
+    mockNotificationsService,
+    mockAppProperties,
+    mockEventRouter,
+    'MyApp/1.0'
+  )
 
 // Uses microtasks only — works correctly whether or not fake timers are active
 const flushPromises = async () => {
@@ -145,13 +152,15 @@ describe('WebSocketClient', () => {
         mockHttpClient,
         mockNotificationsService,
         mockAppProperties,
-        mockEventRouter
+        mockEventRouter,
+        'MyApp/1.0'
       )
       const loop = client.connect()
       await flushPromises()
       const options = vi.mocked(WebSocket).mock.calls[0]![1] as WebSocket.ClientOptions
       expect(options.agent).toBeInstanceOf(Agent)
       expect(options.handshakeTimeout).toBe(30_000)
+      expect(options.headers).toEqual({'User-Agent': 'MyApp/1.0'})
       expect(options.agent).toHaveProperty('options.proxyEnv', {
         [variable]: 'http://proxy.example.com:8080',
         NO_PROXY: 'localhost,wire.com'
@@ -165,7 +174,10 @@ describe('WebSocketClient', () => {
       const client = makeClient()
       const loop = client.connect()
       await flushPromises()
-      expect(WebSocket).toHaveBeenCalledWith(expect.any(String), {handshakeTimeout: 30_000})
+      expect(WebSocket).toHaveBeenCalledWith(expect.any(String), {
+        handshakeTimeout: 30_000,
+        headers: {'User-Agent': 'MyApp/1.0'}
+      })
       vi.stubEnv('HTTPS_PROXY', 'http://other.example.com')
       vi.stubEnv('https_proxy', 'http://proxy.example.com')
       vi.stubEnv('no_proxy', 'localhost')
@@ -173,6 +185,7 @@ describe('WebSocketClient', () => {
       await vi.advanceTimersByTimeAsync(1000)
       const options = vi.mocked(WebSocket).mock.calls[1]![1] as WebSocket.ClientOptions
       expect(options.handshakeTimeout).toBe(30_000)
+      expect(options.headers).toEqual({'User-Agent': 'MyApp/1.0'})
       expect(options.agent).toHaveProperty('options.proxyEnv', {
         HTTPS_PROXY: 'http://proxy.example.com',
         NO_PROXY: 'localhost'
@@ -630,6 +643,12 @@ describe('WebSocketClient', () => {
 
       // A new socket should have been created
       expect(mockWebSocket).not.toBe(firstSocket)
+      for (const attempt of [1, 2]) {
+        expect(WebSocket).toHaveBeenNthCalledWith(attempt, expect.any(String), {
+          handshakeTimeout: 30_000,
+          headers: {'User-Agent': 'MyApp/1.0'}
+        })
+      }
 
       await stopClient(client, connectPromise)
     })
