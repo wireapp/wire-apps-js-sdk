@@ -18,6 +18,7 @@ import {Agent as HttpAgent} from 'node:http'
 import {Agent as HttpsAgent} from 'node:https'
 import {WebSocket} from 'ws'
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest'
+import {WireAppSdk} from '../../src/WireAppSdk.js'
 import {WebSocketClient} from '../../src/core/WebSocketClient.js'
 import {HttpClient} from '../../src/core/HttpClient.js'
 import {EventRouter} from '../../src/core/event/EventRouter.js'
@@ -684,10 +685,13 @@ describe('WebSocketClient', () => {
       const connectPromise = client.connect()
       await flushPromises()
 
+      const listener = {onConnected: vi.fn(), onDisconnected: vi.fn()}
+      client.setBackendConnectionListener(listener)
       // Initial connection fails immediately (no onopen)
       mockWebSocket.onclose!()
 
       for (const seconds of [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]) {
+        expect(listener.onDisconnected).not.toHaveBeenCalled()
         const previous = mockWebSocket
         await vi.advanceTimersByTimeAsync(seconds * 1000 - 1)
         expect(mockWebSocket).toBe(previous)
@@ -696,8 +700,44 @@ describe('WebSocketClient', () => {
         mockWebSocket.onclose!()
       }
 
-      // connect() loop should have exited cleanly
       await expect(connectPromise).resolves.toBeUndefined()
+      expect(listener.onDisconnected).toHaveBeenCalledOnce()
+      expect(mockWebSocket.close).toHaveBeenCalledBefore(listener.onDisconnected)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('stops listening before the final disconnect callback and allows an immediate restart', async () => {
+      vi.useFakeTimers()
+      const client = makeClient()
+      const replenisher = {start: vi.fn(), stop: vi.fn()}
+      const sdk = Object.assign(Object.create(WireAppSdk.prototype), {
+        webSocketClient: client,
+        keyPackageReplenisher: replenisher,
+        conversationService: {establishOrRejoinConversations: vi.fn()},
+        logger: {info: vi.fn(), error: vi.fn()}
+      }) as WireAppSdk
+      const onDisconnected = vi
+        .fn()
+        .mockImplementationOnce(() => {})
+        .mockImplementationOnce(() => sdk.startListening())
+      sdk.setBackendConnectionListener({onConnected: vi.fn(), onDisconnected})
+      await sdk.startListening()
+      await mockWebSocket.onopen!()
+      const first = mockWebSocket
+      first.onclose!()
+      expect(onDisconnected).toHaveBeenCalledOnce()
+      expect(replenisher.stop).not.toHaveBeenCalled()
+
+      vi.mocked(mockHttpClient.refreshAccessToken).mockRejectedValue(new Error('offline'))
+      await vi.advanceTimersByTimeAsync(1_023_000)
+      expect(onDisconnected).toHaveBeenCalledTimes(2)
+      expect(replenisher.stop).toHaveBeenCalledOnce()
+      expect(replenisher.stop.mock.invocationCallOrder[0]).toBeLessThan(onDisconnected.mock.invocationCallOrder[1]!)
+      expect(first.close.mock.invocationCallOrder[0]).toBeLessThan(onDisconnected.mock.invocationCallOrder[1]!)
+      expect(replenisher.start).toHaveBeenCalledTimes(2)
+      sdk.stopListening()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(onDisconnected).toHaveBeenCalledTimes(2)
     })
 
     it('should stop cleanly when close() is called during backoff delay', async () => {

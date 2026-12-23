@@ -40,7 +40,7 @@ export class WebSocketClient {
   private webSocket?: WebSocket | undefined
   private processedEventIds = new Set<string>()
   private _connecting = false
-  private _stopped = false
+  private _stopRequested = false
   private _reconnectAttempts = 0
   private backendConnectionListener?: BackendConnectionListener
 
@@ -66,21 +66,21 @@ export class WebSocketClient {
     this.backendConnectionListener = listener
   }
 
-  async connect(): Promise<void> {
+  async connect(stopListening: () => void = () => this.close()): Promise<void> {
     if (this._connecting) {
       this.logger.warn('connect() called while already connecting — ignoring')
       return
     }
 
     this._connecting = true
-    this._stopped = false
+    this._stopRequested = false
     this._reconnectAttempts = 0
 
     try {
-      while (!this._stopped) {
+      while (!this._stopRequested) {
         try {
           await this.httpClient.refreshAccessToken()
-          if (this._stopped) break
+          if (this._stopRequested) break
           this.logger.info('Connecting')
           await this.connectWebSocket(this.buildUrl())
         } catch (exception) {
@@ -88,7 +88,7 @@ export class WebSocketClient {
           this.logger.error(`Connection error: ${this.maskAccessToken(message)}`)
         }
 
-        if (this._stopped) break
+        if (this._stopRequested) break
 
         if (this._reconnectAttempts >= WebSocketClient.MAX_RECONNECT_ATTEMPTS) {
           this.logger.error(
@@ -115,6 +115,11 @@ export class WebSocketClient {
       this._connecting = false
     }
 
+    if (!this._stopRequested) {
+      // The websocket stopped because all retries were exhausted, not because the SDK requested it to stop.
+      stopListening()
+      this.notifyListenerOnDisconnected()
+    }
     this.logger.warn('WebSocket connection loop ended')
   }
 
@@ -346,7 +351,7 @@ export class WebSocketClient {
   }
 
   close() {
-    this._stopped = true
+    this._stopRequested = true
     this.cancelBackoff?.()
     this.stopHeartbeat?.()
     this.stopHeartbeat = undefined
