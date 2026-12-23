@@ -29,6 +29,7 @@ import type {ConversationMemberOtherResponse} from './model/ConversationMemberOt
 import {LoggerFactory} from '../utils/logger/LoggerFactory.js'
 import {AppProperties} from '../service/AppProperties.js'
 import {CryptoProtocol} from '../model/CryptoProtocol.js'
+import type {ClaimedKeyPackagesResult} from '../model/ClaimedKeyPackagesResult.js'
 import {CoreCryptoService} from '../core/CoreCryptoService.js'
 import {ConversationRole} from '../model/conversation/ConversationRole.js'
 import {TeamsApiClient} from './TeamsApiClient.js'
@@ -48,7 +49,13 @@ import {
 import {GroupConversationType} from '../model/conversation/GroupConversationType.js'
 import type {OneToOneConversationResponse} from './response/OneToOneConversationResponse.js'
 import {OneToOneConversationsApiClient} from './OneToOneConversationsApiClient.js'
-import {ForbiddenError, InvalidParameterError, UnknownError} from '../exception/WireException.js'
+import {
+  CryptographicSystemError,
+  ForbiddenError,
+  InvalidParameterError,
+  KeyPackagesUnavailableError,
+  UnknownError
+} from '../exception/WireException.js'
 
 @singleton()
 export class ConversationService {
@@ -75,6 +82,9 @@ export class ConversationService {
     await this.conversationsApiClient.sendTypingStatus(conversationId, status)
   }
 
+  /**
+   * @throws {KeyPackagesUnavailableError} if no key packages can be claimed for the user. Nothing is created in that case.
+   */
   async createOneToOne(withUser: QualifiedId): Promise<QualifiedId> {
     // Return the conversation if it was already created
     const conversationRecordInDB = this.conversationRepository.findOneToOneByNameAndDomain(
@@ -101,14 +111,56 @@ export class ConversationService {
     const oneToOneConversationResponse: OneToOneConversationResponse =
       await this.oneToOneConversationsApiClient.getOneToOneConversation(withUser)
     const conversationResponse = oneToOneConversationResponse.conversation
+
+    // Claim before establishing the MLS group, otherwise a user without key packages leaves behind
+    // a group that contains only the app and blocks any later attempt.
+    const claimedKeyPackagesResult = await this.coreCryptoService.claimKeyPackages([withUser])
+    if (claimedKeyPackagesResult.keyPackages.length === 0) {
+      this.logger.warn(`OneToOne conversation not created, no key packages could be claimed. userId: ${withUser}`)
+      throw new KeyPackagesUnavailableError()
+    }
+
     // Handle CoreCrypto and local database operations
     await this.coreCryptoService.establishMlsConversation(
       conversationResponse.group_id,
       oneToOneConversationResponse.public_keys
     )
-    await this.addUsersInCoreCryptoAndSaveInLocalDB(conversationResponse, [withUser])
+    const membersAdded = await this.addUserToOneToOneOrWipe(conversationResponse.group_id, claimedKeyPackagesResult)
+    await this.saveConversationWithAddedMembers(conversationResponse, membersAdded)
 
     return new QualifiedId(conversationResponse.qualified_id.id, conversationResponse.qualified_id.domain)
+  }
+
+  /**
+   * Adds the user to the newly established MLS group. If that fails, removes the local group again,
+   * otherwise it would block any later attempt to create the conversation.
+   */
+  private async addUserToOneToOneOrWipe(
+    mlsGroupId: string,
+    claimedKeyPackagesResult: ClaimedKeyPackagesResult
+  ): Promise<QualifiedId[]> {
+    try {
+      const {membersAdded} = await this.coreCryptoService.addClaimedClientsToMlsConversation(
+        mlsGroupId,
+        claimedKeyPackagesResult
+      )
+      // TODO: Remove this check once CoreCryptoMlsTransport throws the error type CoreCrypto expects.
+      // CoreCrypto does not always report a commit rejected by the backend, but the epoch only advances if it was accepted.
+      if ((await this.coreCryptoService.conversationEpoch(mlsGroupId)) === 0n) {
+        throw new CryptographicSystemError('The commit adding the user was not accepted.')
+      }
+      return membersAdded
+    } catch (exception) {
+      this.logger.error(`Failed to add the user to the OneToOne conversation. mlsGroupId: ${obfuscateId(mlsGroupId)}`)
+      try {
+        if (await this.coreCryptoService.conversationExists(mlsGroupId)) {
+          await this.coreCryptoService.wipeConversation(mlsGroupId)
+        }
+      } catch (wipeException) {
+        this.logger.error(`Failed to wipe the MLS group. mlsGroupId: ${obfuscateId(mlsGroupId)}`, wipeException)
+      }
+      throw new CryptographicSystemError('Failed to create the 1:1 conversation.', exception as Error)
+    }
   }
 
   private getOneToOneConversationNameByUserId(userId: QualifiedId): string {
@@ -154,23 +206,29 @@ export class ConversationService {
    * 2. Save the conversation and its members (that are verified by CoreCrypto in the first step) in the local database
    *
    * This method is wrapping both operations since they are tightly connected to each other in an order
-   * for any kind of conversation creation.
+   * for group and channel creation. Users that cannot be added are left out of the conversation.
    */
   private async addUsersInCoreCryptoAndSaveInLocalDB(
     conversationResponse: ConversationResponse,
     usersToAdd: QualifiedId[]
   ) {
-    const addMembersToConversationResult = await this.coreCryptoService.addClientsToMlsConversation(
+    const {membersAdded} = await this.coreCryptoService.addClientsToMlsConversation(
       conversationResponse.group_id,
       usersToAdd
     )
+    await this.saveConversationWithAddedMembers(conversationResponse, membersAdded)
+  }
 
+  private async saveConversationWithAddedMembers(
+    conversationResponse: ConversationResponse,
+    membersAdded: QualifiedId[]
+  ): Promise<void> {
     // Overrides conversationResponse 'members' with the actual users successfully claimed in CoreCrypto side
     const conversationResponseWithUpdatedMembers: ConversationResponse = {
       ...conversationResponse,
       members: {
         self: conversationResponse.members.self,
-        others: addMembersToConversationResult.membersAdded.map((userId) => ({
+        others: membersAdded.map((userId) => ({
           qualified_id: userId,
           conversation_role: ConversationRole.MEMBER
         }))

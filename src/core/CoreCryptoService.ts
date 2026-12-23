@@ -32,6 +32,7 @@ import type {AddMembersToConversationResult} from '../api/model/AddMembersToConv
 import {obfuscateClientId, obfuscateId} from '../utils/ObfuscateUtil.js'
 import {type MlsPublicKeysResponse} from '../api/response/MlsPublicKeysResponse.js'
 import {CryptographicSystemError, InvalidParameterError, MissingParameterError} from '../exception/WireException.js'
+import type {ClaimedKeyPackagesResult} from '../model/ClaimedKeyPackagesResult.js'
 import type {DecryptedMlsMessage} from '../model/DecryptedMlsMessage.js'
 
 /**
@@ -221,6 +222,10 @@ export class CoreCryptoService {
     await this.coreCryptoClient!.joinMlsConversation(new GroupInfo(groupInfoBytes))
   }
 
+  async claimKeyPackages(members: QualifiedId[]): Promise<ClaimedKeyPackagesResult> {
+    return await this.mlsService.claimKeyPackages(members, this.getDefaultCiphersuiteCode())
+  }
+
   async addClientsToMlsConversation(
     mlsGroupId: string,
     members: QualifiedId[]
@@ -230,8 +235,19 @@ export class CoreCryptoService {
       throw new InvalidParameterError('List of members cannot be empty.')
     }
 
-    const claimedKeyPackagesResult = await this.mlsService.claimKeyPackages(members, this.defaultCiphersuiteCode!)
+    return await this.addClaimedClientsToMlsConversation(mlsGroupId, await this.claimKeyPackages(members))
+  }
 
+  /**
+   * Adds clients whose key packages were already claimed with {@link CoreCryptoService.claimKeyPackages}.
+   *
+   * Group and channel creation can get here without any key packages. The commit is still needed then,
+   * to establish the conversation on the backend with only the app in it.
+   */
+  async addClaimedClientsToMlsConversation(
+    mlsGroupId: string,
+    claimedKeyPackagesResult: ClaimedKeyPackagesResult
+  ): Promise<AddMembersToConversationResult> {
     if (claimedKeyPackagesResult.keyPackages.length === 0) {
       await this.coreCryptoClient!.updateKeyingMaterial(mlsGroupId)
     } else {
