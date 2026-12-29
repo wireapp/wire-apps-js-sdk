@@ -14,6 +14,7 @@
  * along with this program. If not, see http://www.gnu.org/licenses/.
  */
 
+import {CoreCryptoError, MlsError} from '@wireapp/core-crypto/native'
 import {inject, injectable} from 'tsyringe'
 import {ProtobufDeserializer} from '../../mappers/protobuf/ProtobufDeserializer.js'
 import type {EventProcessor} from './EventProcessor.js'
@@ -22,14 +23,28 @@ import {CoreCryptoService} from '../CoreCryptoService.js'
 import {ConversationService} from '../../api/ConversationService.js'
 import {WireEventsHandler} from '../WireEventsHandler.js'
 import {EVENT_PROCESSOR, WIRE_EVENTS_HANDLER} from '../../utils/DependencyInjectionTokens.js'
-import {isCoreCryptoMlsException} from '../../exception/CoreCryptoMlsException.js'
-import {isMlsException} from '../../exception/MlsException.js'
 import {LoggerFactory} from '../../utils/logger/LoggerFactory.js'
 import {MlsFallbackStrategy} from '../../service/MlsFallbackStrategy.js'
 import {PendingProposalScheduler} from '../../service/PendingProposalScheduler.js'
 import {QualifiedId} from '../../model/QualifiedId.js'
 import {WireMessageType} from '../../model/WireMessage.js'
-import type {DecryptedMlsApplicationMessage} from '../../model/DecryptedMlsMessage.js'
+import type {DecryptedMlsApplicationMessage, DecryptedMlsMessage} from '../../model/DecryptedMlsMessage.js'
+
+/**
+ * Errors that are part of normal delivery. The message was already processed, or is not needed anymore.
+ * The conversation is not out of sync.
+ */
+const EXPECTED_MLS_ERRORS = [
+  MlsError.DuplicateMessage,
+  MlsError.SelfCommitIgnored,
+  MlsError.StaleCommit,
+  MlsError.StaleProposal,
+  MlsError.MessageEpochTooOld,
+  MlsError.UnmergedPendingGroup
+]
+
+/** The message is buffered by CoreCrypto until the commit it depends on arrives. That commit may be late, or lost. */
+const BUFFERED_MLS_ERRORS = [MlsError.BufferedCommit, MlsError.BufferedFutureMessage]
 
 @injectable({token: EVENT_PROCESSOR})
 export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO> {
@@ -49,40 +64,61 @@ export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO
     const conversationId = new QualifiedId(event.qualified_conversation.id, event.qualified_conversation.domain)
     const mlsGroupId = await this.conversationService.getConversationMLSGroupId(conversationId)
 
+    let decryptedMessage: DecryptedMlsMessage | undefined
     try {
-      const decryptedMessage = await this.coreCryptoService.decryptMlsMessage(mlsGroupId, event.data)
-
-      if (decryptedMessage == null) {
-        this.logger.debug('Decryption success but no message, probably epoch update')
-        return
-      }
-
-      if ('commitDelaySeconds' in decryptedMessage) {
-        const firingDate = new Date(event.time.getTime() + decryptedMessage.commitDelaySeconds * 1_000)
-        this.pendingProposalScheduler.scheduleCommit(conversationId, firingDate)
-        return
-      }
-
-      const eventSender = new QualifiedId(event.qualified_from.id, event.qualified_from.domain)
-      if (!QualifiedId.equals(decryptedMessage.sender, eventSender)) {
-        this.logger.error('MLS message sender mismatch between decrypted message and backend event.', {
-          decryptedSender: decryptedMessage.sender.toString(),
-          eventSender: eventSender.toString()
-        })
-      }
-
-      await this.forwardMessage(decryptedMessage, conversationId, event.time)
+      decryptedMessage = await this.coreCryptoService.decryptMlsMessage(mlsGroupId, event.data)
     } catch (exception) {
-      if (isMlsException(exception)) {
-        this.logger.warn('Message decryption failed, exception:', exception)
-        await this.mlsFallbackStrategy.verifyConversationOutOfSync(mlsGroupId, conversationId)
-      } else if (isCoreCryptoMlsException(exception)) {
-        this.logger.warn('Message decryption failed, exception:', exception)
-        await this.mlsFallbackStrategy.verifyConversationOutOfSync(mlsGroupId, conversationId)
-      } else {
-        throw exception
-      }
+      await this.handleDecryptionFailure(exception, mlsGroupId, conversationId)
+      return
     }
+
+    if (decryptedMessage == null) {
+      this.logger.debug('Decryption success but no message, probably epoch update')
+      return
+    }
+
+    if ('commitDelaySeconds' in decryptedMessage) {
+      const firingDate = new Date(event.time.getTime() + decryptedMessage.commitDelaySeconds * 1_000)
+      this.pendingProposalScheduler.scheduleCommit(conversationId, firingDate)
+      return
+    }
+
+    const eventSender = new QualifiedId(event.qualified_from.id, event.qualified_from.domain)
+    if (!QualifiedId.equals(decryptedMessage.sender, eventSender)) {
+      this.logger.error('MLS message sender mismatch between decrypted message and backend event.', {
+        decryptedSender: decryptedMessage.sender.toString(),
+        eventSender: eventSender.toString()
+      })
+    }
+
+    await this.forwardMessage(decryptedMessage, conversationId, event.time)
+  }
+
+  private async handleDecryptionFailure(
+    exception: unknown,
+    mlsGroupId: string,
+    conversationId: QualifiedId
+  ): Promise<void> {
+    if (!CoreCryptoError.Mls.instanceOf(exception)) throw exception
+
+    const {mlsError} = exception.inner
+    if (EXPECTED_MLS_ERRORS.some((expectedError) => expectedError.instanceOf(mlsError))) {
+      this.logger.debug(`Ignoring MLS message. reason: ${mlsError.tag}, conversationId: ${conversationId}`)
+      return
+    }
+
+    if (BUFFERED_MLS_ERRORS.some((bufferedError) => bufferedError.instanceOf(mlsError))) {
+      this.logger.debug(`MLS message is buffered. reason: ${mlsError.tag}, conversationId: ${conversationId}`)
+      await this.mlsFallbackStrategy.scheduleVerification(mlsGroupId, conversationId)
+      return
+    }
+
+    this.logger.warn(
+      `Message decryption failed, checking if the conversation is out of sync. ` +
+        `reason: ${mlsError.tag}, conversationId: ${conversationId}`,
+      exception
+    )
+    await this.mlsFallbackStrategy.verifyConversationOutOfSync(mlsGroupId, conversationId)
   }
 
   private async forwardMessage(

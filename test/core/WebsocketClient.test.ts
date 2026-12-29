@@ -24,6 +24,7 @@ import {HttpClient} from '../../src/core/HttpClient.js'
 import {EventRouter} from '../../src/core/event/EventRouter.js'
 import {NotificationsService} from '../../src/service/NotificationsService.js'
 import {AppProperties} from '../../src/service/AppProperties.js'
+import type {MlsFallbackStrategy} from '../../src/service/MlsFallbackStrategy.js'
 import type {PendingProposalScheduler} from '../../src/service/PendingProposalScheduler.js'
 import type {EventResponse} from '../../src/api/response/EventResponse.js'
 import type {WireEventsHandler} from '../../src/core/WireEventsHandler.js'
@@ -63,6 +64,7 @@ let mockEventRouter: EventRouter
 let mockNotificationsService: NotificationsService
 let mockAppProperties: AppProperties
 let mockPendingProposalScheduler: PendingProposalScheduler
+let mockMlsFallbackStrategy: MlsFallbackStrategy
 let mockWebSocket: {
   onopen: (() => void) | null
   onmessage: ((event: MessageEvent) => void) | null
@@ -103,6 +105,7 @@ beforeEach(() => {
   } as any
 
   mockPendingProposalScheduler = {start: vi.fn(), stop: vi.fn()} as any
+  mockMlsFallbackStrategy = {startScheduledVerifications: vi.fn(), stopScheduledVerifications: vi.fn()} as any
 
   vi.spyOn(console, 'info').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -121,6 +124,7 @@ const makeClient = () =>
     mockAppProperties,
     mockEventRouter,
     mockPendingProposalScheduler,
+    mockMlsFallbackStrategy,
     'MyApp/1.0'
   )
 
@@ -159,6 +163,7 @@ describe('WebSocketClient', () => {
         mockAppProperties,
         mockEventRouter,
         mockPendingProposalScheduler,
+        mockMlsFallbackStrategy,
         'MyApp/1.0'
       )
       const loop = client.connect()
@@ -542,7 +547,7 @@ describe('WebSocketClient', () => {
     })
   })
 
-  describe('pending proposal scheduler', () => {
+  describe('MLS timers', () => {
     it('should start only after missed and buffered events are processed', async () => {
       const missed = makeNotification(NOTIFICATION_ID_1)
       vi.mocked(mockNotificationsService.getPaginatedNotifications).mockResolvedValueOnce({
@@ -557,10 +562,12 @@ describe('WebSocketClient', () => {
       const opened = mockWebSocket.onopen!()
       mockWebSocket.onmessage!(makeMessageEvent(makeEventBuffer(makeNotification(NOTIFICATION_ID_2))))
       expect(mockPendingProposalScheduler.start).not.toHaveBeenCalled()
+      expect(mockMlsFallbackStrategy.startScheduledVerifications).not.toHaveBeenCalled()
       await opened
 
       expect(mockEventRouter.route).toHaveBeenCalledTimes(2)
       expect(mockPendingProposalScheduler.start).toHaveBeenCalledOnce()
+      expect(mockMlsFallbackStrategy.startScheduledVerifications).toHaveBeenCalledOnce()
       expect(vi.mocked(mockPendingProposalScheduler.start).mock.invocationCallOrder[0]!).toBeGreaterThan(
         vi.mocked(mockEventRouter.route).mock.invocationCallOrder[1]!
       )
@@ -574,10 +581,12 @@ describe('WebSocketClient', () => {
       await flushPromises()
       await mockWebSocket.onopen!()
       expect(mockPendingProposalScheduler.stop).not.toHaveBeenCalled()
+      expect(mockMlsFallbackStrategy.stopScheduledVerifications).not.toHaveBeenCalled()
 
       mockWebSocket.onclose!()
 
       expect(mockPendingProposalScheduler.stop).toHaveBeenCalledOnce()
+      expect(mockMlsFallbackStrategy.stopScheduledVerifications).toHaveBeenCalledOnce()
       client.close()
       await connectPromise
     })
@@ -592,7 +601,9 @@ describe('WebSocketClient', () => {
       await opened
 
       expect(mockPendingProposalScheduler.stop).toHaveBeenCalled()
+      expect(mockMlsFallbackStrategy.stopScheduledVerifications).toHaveBeenCalled()
       expect(mockPendingProposalScheduler.start).not.toHaveBeenCalled()
+      expect(mockMlsFallbackStrategy.startScheduledVerifications).not.toHaveBeenCalled()
     })
   })
 

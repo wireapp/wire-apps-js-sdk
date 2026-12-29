@@ -14,6 +14,7 @@
  * along with this program. If not, see http://www.gnu.org/licenses/.
  */
 
+import {CoreCryptoError, MlsError} from '@wireapp/core-crypto/native'
 import {beforeEach, describe, expect, it, vi} from 'vitest'
 import type {NewMLSMessageDTO} from '../../../src/model/EventContentDTO.js'
 import {ConversationService} from '../../../src/api/ConversationService.js'
@@ -82,7 +83,8 @@ beforeEach(() => {
   } as any
 
   mlsFallbackStrategy = {
-    verifyConversationOutOfSync: vi.fn().mockResolvedValue(undefined)
+    verifyConversationOutOfSync: vi.fn().mockResolvedValue(undefined),
+    scheduleVerification: vi.fn().mockResolvedValue(undefined)
   } as any
 
   pendingProposalScheduler = {scheduleCommit: vi.fn()} as any
@@ -292,24 +294,58 @@ describe('MlsMessageEventProcessor', () => {
     })
 
     describe('exception handling', () => {
-      it('should call verifyConversationOutOfSync for MlsException and not rethrow', async () => {
-        const mlsError = Object.assign(new Error('mls error'), {name: 'MlsException'})
-        vi.mocked(coreCryptoService.decryptMlsMessage).mockRejectedValue(mlsError)
+      it.each([
+        ['WrongEpoch', new MlsError.WrongEpoch()],
+        ['Other', new MlsError.Other({msg: "Couldn't find conversation"})]
+      ])('should check if the conversation is out of sync on %s and not rethrow', async (_, mlsError) => {
+        vi.mocked(coreCryptoService.decryptMlsMessage).mockRejectedValue(new CoreCryptoError.Mls({mlsError}))
 
         await expect(processor.process(makeEvent())).resolves.toBeUndefined()
 
-        expect(mlsFallbackStrategy.verifyConversationOutOfSync).toHaveBeenCalledTimes(1)
-        expect(mlsFallbackStrategy.verifyConversationOutOfSync).toHaveBeenCalledWith(mlsGroupId, qualifiedConversation)
+        expect(mlsFallbackStrategy.verifyConversationOutOfSync).toHaveBeenCalledExactlyOnceWith(
+          mlsGroupId,
+          qualifiedConversation
+        )
       })
 
-      it('should call verifyConversationOutOfSync for CoreCryptoMlsException and not rethrow', async () => {
-        const coreCryptoError = Object.assign(new Error('core crypto error'), {name: 'CoreCryptoMlsException'})
-        vi.mocked(coreCryptoService.decryptMlsMessage).mockRejectedValue(coreCryptoError)
+      it.each([
+        ['DuplicateMessage', new MlsError.DuplicateMessage()],
+        ['SelfCommitIgnored', new MlsError.SelfCommitIgnored()],
+        ['StaleCommit', new MlsError.StaleCommit()],
+        ['StaleProposal', new MlsError.StaleProposal()],
+        ['MessageEpochTooOld', new MlsError.MessageEpochTooOld()],
+        ['UnmergedPendingGroup', new MlsError.UnmergedPendingGroup()]
+      ])('should ignore %s without a re-sync', async (_, mlsError) => {
+        vi.mocked(coreCryptoService.decryptMlsMessage).mockRejectedValue(new CoreCryptoError.Mls({mlsError}))
 
         await expect(processor.process(makeEvent())).resolves.toBeUndefined()
 
-        expect(mlsFallbackStrategy.verifyConversationOutOfSync).toHaveBeenCalledTimes(1)
-        expect(mlsFallbackStrategy.verifyConversationOutOfSync).toHaveBeenCalledWith(mlsGroupId, qualifiedConversation)
+        expect(mlsFallbackStrategy.verifyConversationOutOfSync).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['BufferedCommit', new MlsError.BufferedCommit()],
+        ['BufferedFutureMessage', new MlsError.BufferedFutureMessage()]
+      ])('should check the conversation later on %s, as the commit may only be late', async (_, mlsError) => {
+        vi.mocked(coreCryptoService.decryptMlsMessage).mockRejectedValue(new CoreCryptoError.Mls({mlsError}))
+
+        await expect(processor.process(makeEvent())).resolves.toBeUndefined()
+
+        expect(mlsFallbackStrategy.scheduleVerification).toHaveBeenCalledExactlyOnceWith(
+          mlsGroupId,
+          qualifiedConversation
+        )
+        expect(mlsFallbackStrategy.verifyConversationOutOfSync).not.toHaveBeenCalled()
+      })
+
+      it('should not treat an MLS error thrown by the events handler as a decryption failure', async () => {
+        const handlerError = new CoreCryptoError.Mls({mlsError: new MlsError.WrongEpoch()})
+        vi.mocked(ProtobufDeserializer.toWireMessage).mockReturnValue(makeTextMessage())
+        vi.mocked(wireEventsHandler.onTextMessageReceived).mockRejectedValue(handlerError)
+
+        await expect(processor.process(makeEvent())).rejects.toBe(handlerError)
+
+        expect(mlsFallbackStrategy.verifyConversationOutOfSync).not.toHaveBeenCalled()
       })
 
       it('should rethrow unknown exceptions', async () => {
