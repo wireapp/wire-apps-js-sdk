@@ -20,14 +20,80 @@ import type {QualifiedId} from '../model/QualifiedId.js'
 import {CoreCryptoService} from '../core/CoreCryptoService.js'
 import {ConversationService} from '../api/ConversationService.js'
 
+interface ScheduledVerification {
+  mlsGroupId: string
+  conversationId: QualifiedId
+  /** Epoch of the conversation when a message was buffered */
+  epoch: bigint
+  /** Undefined while paused */
+  timeout?: ReturnType<typeof setTimeout> | undefined
+}
+
+/** How long a commit may arrive after the messages that depend on it */
+export const MISSING_COMMIT_TIMEOUT_MS = 10_000
+
 @singleton()
 export class MlsFallbackStrategy {
   private logger = LoggerFactory.getLogger(this.constructor.name)
+
+  private scheduledVerifications = new Map<string, ScheduledVerification>()
+  private running = false
 
   constructor(
     private coreCryptoService: CoreCryptoService,
     private conversationService: ConversationService
   ) {}
+
+  /** Starts the scheduled verifications. Called once missed events are synced, as they may contain the commit. */
+  startScheduledVerifications(): void {
+    this.running = true
+    for (const verification of this.scheduledVerifications.values()) this.launch(verification)
+  }
+
+  /** Pauses the scheduled verifications, they wait the full time again once started. */
+  stopScheduledVerifications(): void {
+    this.running = false
+    for (const verification of this.scheduledVerifications.values()) {
+      clearTimeout(verification.timeout)
+      verification.timeout = undefined
+    }
+  }
+
+  /**
+   * Verifies the conversation later, when CoreCrypto buffered a message because the commit it depends on is missing.
+   *
+   * The commit may only be late. Joining the conversation again would discard the buffered messages, so it only
+   * happens when the commit did not arrive in {@link MISSING_COMMIT_TIMEOUT_MS}.
+   */
+  async scheduleVerification(mlsGroupId: string, conversationId: QualifiedId): Promise<void> {
+    const epoch = await this.coreCryptoService.conversationEpoch(mlsGroupId)
+
+    const current = this.scheduledVerifications.get(mlsGroupId)
+    if (current?.epoch === epoch) return
+
+    clearTimeout(current?.timeout)
+    const verification: ScheduledVerification = {mlsGroupId, conversationId, epoch}
+    this.scheduledVerifications.set(mlsGroupId, verification)
+    this.launch(verification)
+  }
+
+  private launch(verification: ScheduledVerification): void {
+    if (!this.running || verification.timeout) return
+    verification.timeout = setTimeout(() => void this.runVerification(verification), MISSING_COMMIT_TIMEOUT_MS)
+  }
+
+  private async runVerification({mlsGroupId, conversationId, epoch}: ScheduledVerification): Promise<void> {
+    this.scheduledVerifications.delete(mlsGroupId)
+    try {
+      if (!(await this.coreCryptoService.conversationExists(mlsGroupId))) return
+      if ((await this.coreCryptoService.conversationEpoch(mlsGroupId)) !== epoch) return
+
+      this.logger.warn(`The commit of a buffered message did not arrive. conversationId: ${conversationId}`)
+      await this.verifyConversationOutOfSync(mlsGroupId, conversationId)
+    } catch (exception) {
+      this.logger.error(`Failed to verify the conversation. conversationId: ${conversationId}`, exception)
+    }
+  }
 
   async verifyConversationOutOfSync(mlsGroupId: string, conversationId: QualifiedId) {
     const conversationExists = await this.coreCryptoService.conversationExists(mlsGroupId)

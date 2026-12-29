@@ -31,8 +31,8 @@ import {WireMessageType} from '../../model/WireMessage.js'
 import type {DecryptedMlsApplicationMessage, DecryptedMlsMessage} from '../../model/DecryptedMlsMessage.js'
 
 /**
- * Errors that are part of normal delivery. The message was already processed, is not needed anymore,
- * or is buffered by CoreCrypto until the commit it depends on arrives. The conversation is not out of sync.
+ * Errors that are part of normal delivery. The message was already processed, or is not needed anymore.
+ * The conversation is not out of sync.
  */
 const EXPECTED_MLS_ERRORS = [
   MlsError.DuplicateMessage,
@@ -40,10 +40,11 @@ const EXPECTED_MLS_ERRORS = [
   MlsError.StaleCommit,
   MlsError.StaleProposal,
   MlsError.MessageEpochTooOld,
-  MlsError.BufferedCommit,
-  MlsError.BufferedFutureMessage,
   MlsError.UnmergedPendingGroup
 ]
+
+/** The message is buffered by CoreCrypto until the commit it depends on arrives. That commit may be late, or lost. */
+const BUFFERED_MLS_ERRORS = [MlsError.BufferedCommit, MlsError.BufferedFutureMessage]
 
 @injectable({token: EVENT_PROCESSOR})
 export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO> {
@@ -103,6 +104,12 @@ export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO
     const {mlsError} = exception.inner
     if (EXPECTED_MLS_ERRORS.some((expectedError) => expectedError.instanceOf(mlsError))) {
       this.logger.debug(`Ignoring MLS message. reason: ${mlsError.tag}, conversationId: ${conversationId}`)
+      return
+    }
+
+    if (BUFFERED_MLS_ERRORS.some((bufferedError) => bufferedError.instanceOf(mlsError))) {
+      this.logger.debug(`MLS message is buffered. reason: ${mlsError.tag}, conversationId: ${conversationId}`)
+      await this.mlsFallbackStrategy.scheduleVerification(mlsGroupId, conversationId)
       return
     }
 

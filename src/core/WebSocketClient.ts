@@ -26,6 +26,7 @@ import type {EventResponse} from '../api/response/EventResponse.js'
 import {apiDateReviver} from '../utils/ApiDateReviver.js'
 import {NotificationsService} from '../service/NotificationsService.js'
 import {AppProperties} from '../service/AppProperties.js'
+import {MlsFallbackStrategy} from '../service/MlsFallbackStrategy.js'
 import {PendingProposalScheduler} from '../service/PendingProposalScheduler.js'
 import type {BackendConnectionListener} from './BackendConnectionListener.js'
 
@@ -62,6 +63,7 @@ export class WebSocketClient {
     private appProperties: AppProperties,
     private eventRouter: EventRouter,
     private pendingProposalScheduler: PendingProposalScheduler,
+    private mlsFallbackStrategy: MlsFallbackStrategy,
     @inject(WIRE_USER_AGENT) private userAgent: string
   ) {}
 
@@ -200,7 +202,7 @@ export class WebSocketClient {
       const settle = () => {
         if (settled) return
         settled = true
-        this.pendingProposalScheduler.stop()
+        this.stopMlsTimers()
         this.stopHeartbeat?.()
         this.stopHeartbeat = undefined
         resolve()
@@ -266,9 +268,12 @@ export class WebSocketClient {
         this.logger.info('Sync of missed notifications completed')
         messageBuffer.length = 0
 
-        // Commit pending proposals only once caught up, so commits are built on the latest epoch.
+        // Commit pending proposals and verify epochs only once caught up, so both use the latest epoch.
         // The connection may have been closed while syncing.
-        if (!settled && !this._stopRequested) this.pendingProposalScheduler.start()
+        if (!settled && !this._stopRequested) {
+          this.pendingProposalScheduler.start()
+          this.mlsFallbackStrategy.startScheduledVerifications()
+        }
       }
 
       webSocket.onmessage = async (event: WebSocket.MessageEvent) => {
@@ -361,9 +366,14 @@ export class WebSocketClient {
     }
   }
 
+  private stopMlsTimers(): void {
+    this.pendingProposalScheduler.stop()
+    this.mlsFallbackStrategy.stopScheduledVerifications()
+  }
+
   close() {
     this._stopRequested = true
-    this.pendingProposalScheduler.stop()
+    this.stopMlsTimers()
     this.cancelBackoff?.()
     this.stopHeartbeat?.()
     this.stopHeartbeat = undefined

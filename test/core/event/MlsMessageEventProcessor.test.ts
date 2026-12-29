@@ -83,7 +83,8 @@ beforeEach(() => {
   } as any
 
   mlsFallbackStrategy = {
-    verifyConversationOutOfSync: vi.fn().mockResolvedValue(undefined)
+    verifyConversationOutOfSync: vi.fn().mockResolvedValue(undefined),
+    scheduleVerification: vi.fn().mockResolvedValue(undefined)
   } as any
 
   pendingProposalScheduler = {scheduleCommit: vi.fn()} as any
@@ -313,14 +314,27 @@ describe('MlsMessageEventProcessor', () => {
         ['StaleCommit', new MlsError.StaleCommit()],
         ['StaleProposal', new MlsError.StaleProposal()],
         ['MessageEpochTooOld', new MlsError.MessageEpochTooOld()],
-        ['BufferedCommit', new MlsError.BufferedCommit()],
-        ['BufferedFutureMessage', new MlsError.BufferedFutureMessage()],
         ['UnmergedPendingGroup', new MlsError.UnmergedPendingGroup()]
       ])('should ignore %s without a re-sync', async (_, mlsError) => {
         vi.mocked(coreCryptoService.decryptMlsMessage).mockRejectedValue(new CoreCryptoError.Mls({mlsError}))
 
         await expect(processor.process(makeEvent())).resolves.toBeUndefined()
 
+        expect(mlsFallbackStrategy.verifyConversationOutOfSync).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['BufferedCommit', new MlsError.BufferedCommit()],
+        ['BufferedFutureMessage', new MlsError.BufferedFutureMessage()]
+      ])('should check the conversation later on %s, as the commit may only be late', async (_, mlsError) => {
+        vi.mocked(coreCryptoService.decryptMlsMessage).mockRejectedValue(new CoreCryptoError.Mls({mlsError}))
+
+        await expect(processor.process(makeEvent())).resolves.toBeUndefined()
+
+        expect(mlsFallbackStrategy.scheduleVerification).toHaveBeenCalledExactlyOnceWith(
+          mlsGroupId,
+          qualifiedConversation
+        )
         expect(mlsFallbackStrategy.verifyConversationOutOfSync).not.toHaveBeenCalled()
       })
 

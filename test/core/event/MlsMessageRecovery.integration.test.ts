@@ -27,7 +27,7 @@ import {ProtobufSerializer} from '../../../src/mappers/protobuf/ProtobufSerializ
 import {CryptoClientId} from '../../../src/model/CryptoClientId.js'
 import {QualifiedId} from '../../../src/model/QualifiedId.js'
 import {TextMessage} from '../../../src/model/WireMessage.js'
-import {MlsFallbackStrategy} from '../../../src/service/MlsFallbackStrategy.js'
+import {MISSING_COMMIT_TIMEOUT_MS, MlsFallbackStrategy} from '../../../src/service/MlsFallbackStrategy.js'
 
 // Two members using the real CoreCrypto, as the errors it throws cannot be verified with a mock
 describe('MLS message recovery', () => {
@@ -43,6 +43,7 @@ describe('MLS message recovery', () => {
   let alice: CoreCryptoClient
   let app: CoreCryptoClient
   let processor: MlsMessageEventProcessor
+  let fallbackStrategy: MlsFallbackStrategy
   let receivedTexts: string[]
 
   const createClient = async (userId: QualifiedId) => {
@@ -112,16 +113,22 @@ describe('MLS message recovery', () => {
         return Promise.resolve()
       }
     }
+    fallbackStrategy = new MlsFallbackStrategy(coreCryptoService as any, conversationService as any)
+    fallbackStrategy.startScheduledVerifications()
     processor = new MlsMessageEventProcessor(
       coreCryptoService as any,
       conversationService as any,
-      new MlsFallbackStrategy(coreCryptoService as any, conversationService as any),
+      fallbackStrategy,
       {} as any,
       eventsHandler as unknown as WireEventsHandler
     )
   })
 
-  afterEach(() => rmSync(storagePath, {recursive: true, force: true}))
+  afterEach(() => {
+    fallbackStrategy.stopScheduledVerifications()
+    vi.useRealTimers()
+    rmSync(storagePath, {recursive: true, force: true})
+  })
 
   const expectAppReceivesNextMessage = async () => {
     // The app re-joined with a commit of its own, which the other member receives
@@ -140,6 +147,20 @@ describe('MLS message recovery', () => {
     await expectAppReceivesNextMessage()
   })
 
+  it('should re-join after a while when exactly one commit was missed', async () => {
+    vi.useFakeTimers({toFake: ['setTimeout', 'clearTimeout']})
+    const epoch = await app.conversationEpoch(groupId())
+    await commit()
+    await receive(await encryptText('missed'))
+    expect(await app.conversationEpoch(groupId())).toBe(epoch)
+
+    vi.advanceTimersByTime(MISSING_COMMIT_TIMEOUT_MS)
+    vi.useRealTimers()
+
+    await vi.waitFor(async () => expect(await app.conversationEpoch(groupId())).toBe(epoch + 2n))
+    await expectAppReceivesNextMessage()
+  })
+
   it('should re-join when the MLS group is missing locally', async () => {
     await app.wipeConversation(groupId())
 
@@ -149,7 +170,7 @@ describe('MLS message recovery', () => {
     await expectAppReceivesNextMessage()
   })
 
-  it('should not re-join on duplicate messages, or when a message arrives before its commit', async () => {
+  it('should not re-join right away on duplicate messages, or when a message arrives before its commit', async () => {
     const epoch = await app.conversationEpoch(groupId())
     const message = await encryptText('hello')
     await receive(message)
