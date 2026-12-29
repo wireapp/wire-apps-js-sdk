@@ -110,8 +110,15 @@ vi.mock('@wireapp/core-crypto/native', () => {
     }
   }
 
+  const mlsErrorVariant = (tag: string) => ({instanceOf: (error: any) => error?.tag === tag})
+
   return {
     BufferedDecryptedMessage: DecryptedMessage,
+    CoreCryptoError: {Mls: mlsErrorVariant('Mls')},
+    MlsError: {
+      BufferedCommit: mlsErrorVariant('BufferedCommit'),
+      BufferedFutureMessage: mlsErrorVariant('BufferedFutureMessage')
+    },
     CipherSuite,
     ClientId,
     ConversationId,
@@ -564,7 +571,7 @@ describe('CoreCryptoClient', () => {
     it.each([
       ['a proposal', {tag: 'Proposal', inner: {delay: 15n}}, {commitDelaySeconds: 15}],
       ['a proposal to commit immediately', {tag: 'Proposal', inner: {delay: 0n}}, {commitDelaySeconds: 0}],
-      ['a proposal without delay', {tag: 'Proposal', inner: {}}, undefined],
+      ['a proposal without delay', {tag: 'Proposal', inner: {}}, {commitDelaySeconds: undefined}],
       [
         'the earliest buffered proposal of a commit',
         {
@@ -585,7 +592,62 @@ describe('CoreCryptoClient', () => {
       const client = await createClient()
       vi.mocked(mockContext.decryptMessage).mockResolvedValue(decryptedMessage)
 
-      expect(await client.decryptMlsMessage({} as any, new Uint8Array())).toEqual(expected)
+      expect(await client.decryptMlsMessage({} as any, new Uint8Array())).toStrictEqual({
+        bufferedMessages: [],
+        ...expected
+      })
+    })
+
+    it('should return the buffered messages of a commit in order, each with its own sender', async () => {
+      const client = await createClient()
+      const bufferedText = (byte: number, userId: string) => ({
+        tag: 'Text',
+        inner: {
+          plaintext: new Uint8Array([byte]),
+          senderClientId: {deserialize: () => ({userId: new Uuid(userId), domain: 'wire.com'})}
+        }
+      })
+      vi.mocked(mockContext.decryptMessage).mockResolvedValue({
+        tag: 'Commit',
+        inner: {
+          isActive: true,
+          bufferedMessages: [
+            bufferedText(1, 'alice'),
+            {tag: 'Proposal', inner: {delay: 15n}},
+            {tag: 'Commit', inner: {isActive: true}},
+            bufferedText(2, 'bob')
+          ]
+        }
+      })
+
+      expect(await client.decryptMlsMessage({} as any, new Uint8Array())).toStrictEqual({
+        bufferedMessages: [
+          {plaintext: new Uint8Array([1]), sender: new QualifiedId('alice', 'wire.com')},
+          {plaintext: new Uint8Array([2]), sender: new QualifiedId('bob', 'wire.com')}
+        ],
+        commitDelaySeconds: 15
+      })
+    })
+
+    it.each(['BufferedFutureMessage', 'BufferedCommit'])(
+      'should not roll back the transaction when CoreCrypto buffers the message with %s',
+      async (tag) => {
+        const client = await createClient()
+        const error = Object.assign(new Error(), {tag: 'Mls', inner: {mlsError: {tag}}})
+        vi.mocked(mockContext.decryptMessage).mockRejectedValue(error)
+
+        await expect(client.decryptMlsMessage({} as any, new Uint8Array())).rejects.toBe(error)
+
+        await expect(mockCoreCrypto.transaction.mock.results.at(-1)!.value).resolves.toBeUndefined()
+      }
+    )
+
+    it('should throw any other decryption error', async () => {
+      const client = await createClient()
+      const error = Object.assign(new Error(), {tag: 'Mls', inner: {mlsError: {tag: 'WrongEpoch'}}})
+      vi.mocked(mockContext.decryptMessage).mockRejectedValue(error)
+
+      await expect(client.decryptMlsMessage({} as any, new Uint8Array())).rejects.toBe(error)
     })
 
     it('should return the decrypted message payload', async () => {
@@ -613,12 +675,12 @@ describe('CoreCryptoClient', () => {
       expect(mockContext.decryptMessage).toHaveBeenCalledWith(groupId, encryptedBytes)
       expect(senderClientId.deserialize).toHaveBeenCalledTimes(1)
       expect(result).toStrictEqual({
-        plaintext: decrypted,
-        sender: new QualifiedId('sender-user-id', 'wire.com')
+        message: {plaintext: decrypted, sender: new QualifiedId('sender-user-id', 'wire.com')},
+        bufferedMessages: []
       })
     })
 
-    it('should return undefined when the decrypted message has no payload', async () => {
+    it('should return nothing to deliver when the decrypted message has no payload', async () => {
       // given
       const client = await createClient(1)
       vi.mocked(mockContext.decryptMessage).mockResolvedValue({tag: 'Commit', inner: {isActive: true}})
@@ -627,7 +689,7 @@ describe('CoreCryptoClient', () => {
       const result = await client.decryptMlsMessage({} as any, new Uint8Array())
 
       // then
-      expect(result).toBeUndefined()
+      expect(result).toStrictEqual({bufferedMessages: [], commitDelaySeconds: undefined})
     })
   })
 

@@ -21,10 +21,14 @@ export interface DecryptedMlsApplicationMessage {
   sender: QualifiedId
 }
 
-/** One or more proposals were received, and this client should commit them after the delay. */
-export interface DecryptedMlsProposal {
-  /** Seconds to wait before committing, computed by CoreCrypto so that members do not all commit at once. */
-  commitDelaySeconds: number
+export interface DecryptedMlsMessage {
+  /** The received message. Undefined when a proposal or a commit was received. */
+  message?: DecryptedMlsApplicationMessage
+  /** Messages that arrived before the received commit and could only be decrypted now, in the order to deliver them. */
+  bufferedMessages: DecryptedMlsApplicationMessage[]
+  /**
+   * Set when this client should commit pending proposals. Seconds to wait before committing,
+   * computed by CoreCrypto so that members do not all commit at once.
+   */
+  commitDelaySeconds?: number | undefined
 }
-
-export type DecryptedMlsMessage = DecryptedMlsApplicationMessage | DecryptedMlsProposal

@@ -490,8 +490,8 @@ describe('CoreCryptoService', () => {
       // given
       await initService()
       const decrypted = {
-        plaintext: new Uint8Array([11]),
-        sender: new QualifiedId('sender-user-id', 'wire.com')
+        message: {plaintext: new Uint8Array([11]), sender: new QualifiedId('sender-user-id', 'wire.com')},
+        bufferedMessages: []
       }
       vi.mocked(mockCoreCryptoClientInstance.decryptMlsMessage).mockResolvedValue(decrypted)
 
