@@ -26,6 +26,7 @@ import type {EventResponse} from '../api/response/EventResponse.js'
 import {apiDateReviver} from '../utils/ApiDateReviver.js'
 import {NotificationsService} from '../service/NotificationsService.js'
 import {AppProperties} from '../service/AppProperties.js'
+import {PendingProposalScheduler} from '../service/PendingProposalScheduler.js'
 import type {BackendConnectionListener} from './BackendConnectionListener.js'
 
 /**
@@ -60,6 +61,7 @@ export class WebSocketClient {
     private notificationsService: NotificationsService,
     private appProperties: AppProperties,
     private eventRouter: EventRouter,
+    private pendingProposalScheduler: PendingProposalScheduler,
     @inject(WIRE_USER_AGENT) private userAgent: string
   ) {}
 
@@ -198,6 +200,7 @@ export class WebSocketClient {
       const settle = () => {
         if (settled) return
         settled = true
+        this.pendingProposalScheduler.stop()
         this.stopHeartbeat?.()
         this.stopHeartbeat = undefined
         resolve()
@@ -262,6 +265,10 @@ export class WebSocketClient {
         }
         this.logger.info('Sync of missed notifications completed')
         messageBuffer.length = 0
+
+        // Commit pending proposals only once caught up, so commits are built on the latest epoch.
+        // The connection may have been closed while syncing.
+        if (!settled && !this._stopRequested) this.pendingProposalScheduler.start()
       }
 
       webSocket.onmessage = async (event: WebSocket.MessageEvent) => {
@@ -356,6 +363,7 @@ export class WebSocketClient {
 
   close() {
     this._stopRequested = true
+    this.pendingProposalScheduler.stop()
     this.cancelBackoff?.()
     this.stopHeartbeat?.()
     this.stopHeartbeat = undefined

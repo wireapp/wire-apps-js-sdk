@@ -21,6 +21,7 @@ import {MlsMessageEventProcessor} from '../../../src/core/event/MlsMessageEventP
 import type {WireEventsHandler} from '../../../src/core/WireEventsHandler.js'
 import {CoreCryptoService} from '../../../src/core/CoreCryptoService.js'
 import {MlsFallbackStrategy} from '../../../src/service/MlsFallbackStrategy.js'
+import type {PendingProposalScheduler} from '../../../src/service/PendingProposalScheduler.js'
 import {ProtobufDeserializer} from '../../../src/mappers/protobuf/ProtobufDeserializer.js'
 import {QualifiedId} from '../../../src/model/QualifiedId.js'
 
@@ -65,6 +66,7 @@ const makeUnknownMessage = () => ({type: 'unknown' as const}) as any
 let conversationService: ConversationService
 let coreCryptoService: CoreCryptoService
 let mlsFallbackStrategy: MlsFallbackStrategy
+let pendingProposalScheduler: PendingProposalScheduler
 let wireEventsHandler: WireEventsHandler
 let processor: MlsMessageEventProcessor
 
@@ -83,6 +85,8 @@ beforeEach(() => {
     verifyConversationOutOfSync: vi.fn().mockResolvedValue(undefined)
   } as any
 
+  pendingProposalScheduler = {scheduleCommit: vi.fn()} as any
+
   wireEventsHandler = {
     onTextMessageReceived: vi.fn().mockResolvedValue(undefined),
     onAssetMessageReceived: vi.fn().mockResolvedValue(undefined),
@@ -97,6 +101,7 @@ beforeEach(() => {
     coreCryptoService,
     conversationService,
     mlsFallbackStrategy,
+    pendingProposalScheduler,
     wireEventsHandler
   )
 })
@@ -130,6 +135,19 @@ describe('MlsMessageEventProcessor', () => {
       expect(ProtobufDeserializer.toWireMessage).not.toHaveBeenCalled()
       expect(wireEventsHandler.onTextMessageReceived).not.toHaveBeenCalled()
       expect(wireEventsHandler.onAssetMessageReceived).not.toHaveBeenCalled()
+      expect(pendingProposalScheduler.scheduleCommit).not.toHaveBeenCalled()
+    })
+
+    it('should schedule a commit at the event time plus the delay when a proposal is received', async () => {
+      vi.mocked(coreCryptoService.decryptMlsMessage).mockResolvedValue({commitDelaySeconds: 15})
+
+      await processor.process(makeEvent())
+
+      expect(pendingProposalScheduler.scheduleCommit).toHaveBeenCalledExactlyOnceWith(
+        qualifiedConversation,
+        new Date(eventDate.getTime() + 15_000)
+      )
+      expect(ProtobufDeserializer.toWireMessage).not.toHaveBeenCalled()
     })
 
     describe('forwardMessage', () => {

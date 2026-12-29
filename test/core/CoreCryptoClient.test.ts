@@ -111,6 +111,7 @@ vi.mock('@wireapp/core-crypto/native', () => {
   }
 
   return {
+    BufferedDecryptedMessage: DecryptedMessage,
     CipherSuite,
     ClientId,
     ConversationId,
@@ -184,6 +185,7 @@ describe('CoreCryptoClient', () => {
       proteusLastResortPrekey: vi.fn(),
       encryptMessage: vi.fn(),
       decryptMessage: vi.fn(),
+      commitPendingProposals: vi.fn(),
       processWelcomeMessage: vi.fn(),
       getKeyPackages: vi.fn(),
       wipeConversation: vi.fn(),
@@ -546,7 +548,46 @@ describe('CoreCryptoClient', () => {
     })
   })
 
+  describe('commitPendingProposals', () => {
+    it('should commit the pending proposals of the conversation in a transaction', async () => {
+      const client = await createClient()
+      const groupId = {} as any
+
+      await client.commitPendingProposals(groupId)
+
+      expect(mockCoreCrypto.transaction).toHaveBeenCalledOnce()
+      expect(mockContext.commitPendingProposals).toHaveBeenCalledExactlyOnceWith(groupId)
+    })
+  })
+
   describe('decryptMlsMessage', () => {
+    it.each([
+      ['a proposal', {tag: 'Proposal', inner: {delay: 15n}}, {commitDelaySeconds: 15}],
+      ['a proposal to commit immediately', {tag: 'Proposal', inner: {delay: 0n}}, {commitDelaySeconds: 0}],
+      ['a proposal without delay', {tag: 'Proposal', inner: {}}, undefined],
+      [
+        'the earliest buffered proposal of a commit',
+        {
+          tag: 'Commit',
+          inner: {
+            isActive: true,
+            bufferedMessages: [
+              {tag: 'Proposal', inner: {delay: 30n}},
+              {tag: 'Proposal', inner: {}},
+              {tag: 'Commit', inner: {isActive: true}},
+              {tag: 'Proposal', inner: {delay: 15n}}
+            ]
+          }
+        },
+        {commitDelaySeconds: 15}
+      ]
+    ])('should return the commit delay of %s', async (_, decryptedMessage, expected) => {
+      const client = await createClient()
+      vi.mocked(mockContext.decryptMessage).mockResolvedValue(decryptedMessage)
+
+      expect(await client.decryptMlsMessage({} as any, new Uint8Array())).toEqual(expected)
+    })
+
     it('should return the decrypted message payload', async () => {
       // given
       const client = await createClient(1)

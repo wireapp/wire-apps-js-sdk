@@ -15,6 +15,7 @@
  */
 
 import {
+  BufferedDecryptedMessage,
   CipherSuite,
   ClientId,
   ConversationId,
@@ -229,7 +230,39 @@ export class CoreCryptoClient {
       }
     }
 
-    return undefined
+    const commitDelaySeconds = this.getCommitDelaySeconds(decryptedMessage)
+    return commitDelaySeconds === undefined ? undefined : {commitDelaySeconds}
+  }
+
+  /**
+   * Returns the shortest commit delay of the received proposal, or of the proposals buffered until the received commit.
+   * Undefined when there is nothing to commit, or when this client is the one being removed.
+   */
+  private getCommitDelaySeconds(decryptedMessage: DecryptedMessage): number | undefined {
+    const delays: (bigint | undefined)[] = []
+
+    if (DecryptedMessage.Proposal.instanceOf(decryptedMessage)) {
+      delays.push(decryptedMessage.inner.delay)
+    } else if (DecryptedMessage.Commit.instanceOf(decryptedMessage)) {
+      for (const bufferedMessage of decryptedMessage.inner.bufferedMessages ?? []) {
+        if (BufferedDecryptedMessage.Proposal.instanceOf(bufferedMessage)) {
+          delays.push(bufferedMessage.inner.delay)
+        }
+      }
+    }
+
+    const definedDelays = delays.filter((delay) => delay !== undefined).map(Number)
+    return definedDelays.length === 0 ? undefined : Math.min(...definedDelays)
+  }
+
+  /**
+   * Commits the pending proposals of the conversation and sends the commit through the MLS transport.
+   * No-op when there are no pending proposals.
+   */
+  async commitPendingProposals(mlsGroupId: ConversationId): Promise<void> {
+    await this.coreCrypto.transaction(async (context) => {
+      await context.commitPendingProposals(mlsGroupId)
+    })
   }
 
   async processWelcomeMessage(welcomeMessageBytes: Uint8Array) {

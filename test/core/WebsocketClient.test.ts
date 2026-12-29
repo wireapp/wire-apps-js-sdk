@@ -24,6 +24,7 @@ import {HttpClient} from '../../src/core/HttpClient.js'
 import {EventRouter} from '../../src/core/event/EventRouter.js'
 import {NotificationsService} from '../../src/service/NotificationsService.js'
 import {AppProperties} from '../../src/service/AppProperties.js'
+import type {PendingProposalScheduler} from '../../src/service/PendingProposalScheduler.js'
 import type {EventResponse} from '../../src/api/response/EventResponse.js'
 import type {WireEventsHandler} from '../../src/core/WireEventsHandler.js'
 import {TeamMemberJoinEventProcessor} from '../../src/core/event/TeamMemberJoinEventProcessor.js'
@@ -61,6 +62,7 @@ let mockHttpClient: HttpClient
 let mockEventRouter: EventRouter
 let mockNotificationsService: NotificationsService
 let mockAppProperties: AppProperties
+let mockPendingProposalScheduler: PendingProposalScheduler
 let mockWebSocket: {
   onopen: (() => void) | null
   onmessage: ((event: MessageEvent) => void) | null
@@ -100,6 +102,8 @@ beforeEach(() => {
     setLastNotificationId: vi.fn()
   } as any
 
+  mockPendingProposalScheduler = {start: vi.fn(), stop: vi.fn()} as any
+
   vi.spyOn(console, 'info').mockImplementation(() => {})
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
@@ -116,6 +120,7 @@ const makeClient = () =>
     mockNotificationsService,
     mockAppProperties,
     mockEventRouter,
+    mockPendingProposalScheduler,
     'MyApp/1.0'
   )
 
@@ -153,6 +158,7 @@ describe('WebSocketClient', () => {
         mockNotificationsService,
         mockAppProperties,
         mockEventRouter,
+        mockPendingProposalScheduler,
         'MyApp/1.0'
       )
       const loop = client.connect()
@@ -533,6 +539,60 @@ describe('WebSocketClient', () => {
       expect(mockEventRouter.route).toHaveBeenCalledWith(expect.objectContaining({id: NOTIFICATION_ID_1}))
 
       await stopClient(client, connectPromise)
+    })
+  })
+
+  describe('pending proposal scheduler', () => {
+    it('should start only after missed and buffered events are processed', async () => {
+      const missed = makeNotification(NOTIFICATION_ID_1)
+      vi.mocked(mockNotificationsService.getPaginatedNotifications).mockResolvedValueOnce({
+        has_more: false,
+        notifications: [missed],
+        time: new Date()
+      })
+      const client = makeClient()
+      const connectPromise = client.connect()
+      await flushPromises()
+
+      const opened = mockWebSocket.onopen!()
+      mockWebSocket.onmessage!(makeMessageEvent(makeEventBuffer(makeNotification(NOTIFICATION_ID_2))))
+      expect(mockPendingProposalScheduler.start).not.toHaveBeenCalled()
+      await opened
+
+      expect(mockEventRouter.route).toHaveBeenCalledTimes(2)
+      expect(mockPendingProposalScheduler.start).toHaveBeenCalledOnce()
+      expect(vi.mocked(mockPendingProposalScheduler.start).mock.invocationCallOrder[0]!).toBeGreaterThan(
+        vi.mocked(mockEventRouter.route).mock.invocationCallOrder[1]!
+      )
+      await stopClient(client, connectPromise)
+    })
+
+    it('should pause when the connection is lost', async () => {
+      vi.useFakeTimers()
+      const client = makeClient()
+      const connectPromise = client.connect()
+      await flushPromises()
+      await mockWebSocket.onopen!()
+      expect(mockPendingProposalScheduler.stop).not.toHaveBeenCalled()
+
+      mockWebSocket.onclose!()
+
+      expect(mockPendingProposalScheduler.stop).toHaveBeenCalledOnce()
+      client.close()
+      await connectPromise
+    })
+
+    it('should not start when closed while syncing', async () => {
+      const client = makeClient()
+      const connectPromise = client.connect()
+      await flushPromises()
+
+      const opened = mockWebSocket.onopen!()
+      await stopClient(client, connectPromise)
+      await opened
+
+      expect(mockPendingProposalScheduler.stop).toHaveBeenCalled()
+      expect(mockPendingProposalScheduler.start).not.toHaveBeenCalled()
     })
   })
 

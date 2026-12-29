@@ -26,9 +26,10 @@ import {isCoreCryptoMlsException} from '../../exception/CoreCryptoMlsException.j
 import {isMlsException} from '../../exception/MlsException.js'
 import {LoggerFactory} from '../../utils/logger/LoggerFactory.js'
 import {MlsFallbackStrategy} from '../../service/MlsFallbackStrategy.js'
+import {PendingProposalScheduler} from '../../service/PendingProposalScheduler.js'
 import {QualifiedId} from '../../model/QualifiedId.js'
 import {WireMessageType} from '../../model/WireMessage.js'
-import type {DecryptedMlsMessage} from '../../model/DecryptedMlsMessage.js'
+import type {DecryptedMlsApplicationMessage} from '../../model/DecryptedMlsMessage.js'
 
 @injectable({token: EVENT_PROCESSOR})
 export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO> {
@@ -40,6 +41,7 @@ export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO
     private coreCryptoService: CoreCryptoService,
     private conversationService: ConversationService,
     private mlsFallbackStrategy: MlsFallbackStrategy,
+    private pendingProposalScheduler: PendingProposalScheduler,
     @inject(WIRE_EVENTS_HANDLER) private wireEventsHandler: WireEventsHandler
   ) {}
 
@@ -52,6 +54,12 @@ export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO
 
       if (decryptedMessage == null) {
         this.logger.debug('Decryption success but no message, probably epoch update')
+        return
+      }
+
+      if ('commitDelaySeconds' in decryptedMessage) {
+        const firingDate = new Date(event.time.getTime() + decryptedMessage.commitDelaySeconds * 1_000)
+        this.pendingProposalScheduler.scheduleCommit(conversationId, firingDate)
         return
       }
 
@@ -78,7 +86,7 @@ export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO
   }
 
   private async forwardMessage(
-    decryptedMessage: DecryptedMlsMessage,
+    decryptedMessage: DecryptedMlsApplicationMessage,
     conversationId: QualifiedId,
     eventTime: Date
   ): Promise<void> {

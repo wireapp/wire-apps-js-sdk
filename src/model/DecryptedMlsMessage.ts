@@ -16,7 +16,15 @@
 
 import type {QualifiedId} from './QualifiedId.js'
 
-export interface DecryptedMlsMessage {
+export interface DecryptedMlsApplicationMessage {
   plaintext: Uint8Array
   sender: QualifiedId
 }
+
+/** One or more proposals were received, and this client should commit them after the delay. */
+export interface DecryptedMlsProposal {
+  /** Seconds to wait before committing, computed by CoreCrypto so that members do not all commit at once. */
+  commitDelaySeconds: number
+}
+
+export type DecryptedMlsMessage = DecryptedMlsApplicationMessage | DecryptedMlsProposal

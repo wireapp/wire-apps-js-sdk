@@ -39,7 +39,8 @@ describe('WireApplicationManager', () => {
     mlsService = {},
     assetsTransferService = {},
     userService = {},
-    appProperties = {}
+    appProperties = {},
+    mlsFallbackStrategy = {}
   }: {
     coreCryptoService?: any
     conversationService?: any
@@ -47,6 +48,7 @@ describe('WireApplicationManager', () => {
     assetsTransferService?: any
     userService?: any
     appProperties?: any
+    mlsFallbackStrategy?: any
   } = {}) =>
     new WireApplicationManager(
       coreCryptoService as any,
@@ -54,7 +56,8 @@ describe('WireApplicationManager', () => {
       mlsService as any,
       assetsTransferService as any,
       userService as any,
-      appProperties as any
+      appProperties as any,
+      mlsFallbackStrategy as any
     )
 
   describe('application identity', () => {
@@ -119,6 +122,7 @@ describe('WireApplicationManager', () => {
   describe('sendMessage', () => {
     const makeSendDependencies = () => ({
       coreCryptoService: {
+        commitPendingProposals: vi.fn().mockResolvedValue(undefined),
         encryptMlsMessage: vi.fn().mockResolvedValue(new Uint8Array([4, 5, 6]))
       },
       conversationService: {
@@ -139,6 +143,59 @@ describe('WireApplicationManager', () => {
       appProperties: {
         getApplicationQualifiedId: vi.fn().mockReturnValue(appQualifiedId)
       }
+    })
+
+    it('commits pending proposals before encrypting', async () => {
+      const dependencies = makeSendDependencies()
+      const {commitPendingProposals, encryptMlsMessage} = dependencies.coreCryptoService
+
+      await createManager(dependencies).sendMessage(TextMessage.create({conversationId, text: 'hello'}))
+
+      expect(commitPendingProposals).toHaveBeenCalledExactlyOnceWith('mls-group-id')
+      expect(commitPendingProposals.mock.invocationCallOrder[0]!).toBeLessThan(
+        encryptMlsMessage.mock.invocationCallOrder[0]!
+      )
+    })
+
+    it('re-syncs and retries the commit once, then encrypts with the current group id', async () => {
+      const dependencies = {
+        ...makeSendDependencies(),
+        mlsFallbackStrategy: {verifyConversationOutOfSync: vi.fn().mockResolvedValue(undefined)}
+      }
+      const getConversationMLSGroupId = vi.fn().mockResolvedValue('new-group-id')
+      Object.assign(dependencies.conversationService, {getConversationMLSGroupId})
+      const {commitPendingProposals, encryptMlsMessage} = dependencies.coreCryptoService
+      commitPendingProposals.mockRejectedValueOnce(new Error('stale'))
+
+      await createManager(dependencies).sendMessage(TextMessage.create({conversationId, text: 'hello'}))
+
+      expect(dependencies.mlsFallbackStrategy.verifyConversationOutOfSync).toHaveBeenCalledExactlyOnceWith(
+        'mls-group-id',
+        conversationId
+      )
+      expect(commitPendingProposals.mock.calls).toEqual([['mls-group-id'], ['new-group-id']])
+      expect(encryptMlsMessage).toHaveBeenCalledExactlyOnceWith('new-group-id', expect.any(Uint8Array))
+      expect(dependencies.mlsService.sendMessage).toHaveBeenCalledOnce()
+    })
+
+    it('throws without sending when the commit fails again after the re-sync', async () => {
+      const dependencies = {
+        ...makeSendDependencies(),
+        mlsFallbackStrategy: {verifyConversationOutOfSync: vi.fn().mockResolvedValue(undefined)}
+      }
+      Object.assign(dependencies.conversationService, {
+        getConversationMLSGroupId: vi.fn().mockResolvedValue('mls-group-id')
+      })
+      const error = new Error('still failing')
+      dependencies.coreCryptoService.commitPendingProposals.mockRejectedValue(error)
+
+      await expect(
+        createManager(dependencies).sendMessage(TextMessage.create({conversationId, text: 'hello'}))
+      ).rejects.toBe(error)
+
+      expect(dependencies.coreCryptoService.commitPendingProposals).toHaveBeenCalledTimes(2)
+      expect(dependencies.coreCryptoService.encryptMlsMessage).not.toHaveBeenCalled()
+      expect(dependencies.mlsService.sendMessage).not.toHaveBeenCalled()
     })
 
     it('adds the app qualified id as sender before serializing outgoing messages', async () => {

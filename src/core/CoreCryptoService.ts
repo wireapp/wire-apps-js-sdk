@@ -203,6 +203,13 @@ export class CoreCryptoService {
     return await this.coreCryptoClient!.decryptMlsMessage(new ConversationId(mlsGroupIdBytes), encryptedMessageBytes)
   }
 
+  /**
+   * Commits the pending proposals of the conversation, if any, and sends the commit to the backend.
+   */
+  async commitPendingProposals(mlsGroupId: string): Promise<void> {
+    await this.coreCryptoClient!.commitPendingProposals(this.conversationIdFromMlsGroupId(mlsGroupId))
+  }
+
   async wipeConversation(mlsGroupId: string) {
     const conversationId = this.conversationIdFromMlsGroupId(mlsGroupId)
     await this.coreCryptoClient!.wipeConversation(conversationId)

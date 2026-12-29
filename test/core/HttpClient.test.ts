@@ -128,6 +128,7 @@ describe('HttpClient', () => {
         {} as any,
         {} as any,
         {} as any,
+        {} as any,
         {} as any
       )
     }
