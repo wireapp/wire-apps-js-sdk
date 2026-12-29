@@ -64,7 +64,7 @@ export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO
     const conversationId = new QualifiedId(event.qualified_conversation.id, event.qualified_conversation.domain)
     const mlsGroupId = await this.conversationService.getConversationMLSGroupId(conversationId)
 
-    let decryptedMessage: DecryptedMlsMessage | undefined
+    let decryptedMessage: DecryptedMlsMessage
     try {
       decryptedMessage = await this.coreCryptoService.decryptMlsMessage(mlsGroupId, event.data)
     } catch (exception) {
@@ -72,26 +72,29 @@ export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO
       return
     }
 
-    if (decryptedMessage == null) {
+    const {message, bufferedMessages, commitDelaySeconds} = decryptedMessage
+
+    if (commitDelaySeconds !== undefined) {
+      const firingDate = new Date(event.time.getTime() + commitDelaySeconds * 1_000)
+      this.pendingProposalScheduler.scheduleCommit(conversationId, firingDate)
+    }
+
+    await this.forwardBufferedMessages(bufferedMessages, conversationId, event.time)
+
+    if (message === undefined) {
       this.logger.debug('Decryption success but no message, probably epoch update')
       return
     }
 
-    if ('commitDelaySeconds' in decryptedMessage) {
-      const firingDate = new Date(event.time.getTime() + decryptedMessage.commitDelaySeconds * 1_000)
-      this.pendingProposalScheduler.scheduleCommit(conversationId, firingDate)
-      return
-    }
-
     const eventSender = new QualifiedId(event.qualified_from.id, event.qualified_from.domain)
-    if (!QualifiedId.equals(decryptedMessage.sender, eventSender)) {
+    if (!QualifiedId.equals(message.sender, eventSender)) {
       this.logger.error('MLS message sender mismatch between decrypted message and backend event.', {
-        decryptedSender: decryptedMessage.sender.toString(),
+        decryptedSender: message.sender.toString(),
         eventSender: eventSender.toString()
       })
     }
 
-    await this.forwardMessage(decryptedMessage, conversationId, event.time)
+    await this.forwardMessage(message, conversationId, event.time)
   }
 
   private async handleDecryptionFailure(
@@ -119,6 +122,24 @@ export class MlsMessageEventProcessor implements EventProcessor<NewMLSMessageDTO
       exception
     )
     await this.mlsFallbackStrategy.verifyConversationOutOfSync(mlsGroupId, conversationId)
+  }
+
+  /**
+   * CoreCrypto returns these messages only once, so a failure in one of them does not stop the next ones.
+   * Their sender is not compared with the event, which was sent by the author of the commit.
+   */
+  private async forwardBufferedMessages(
+    bufferedMessages: DecryptedMlsApplicationMessage[],
+    conversationId: QualifiedId,
+    eventTime: Date
+  ): Promise<void> {
+    for (const bufferedMessage of bufferedMessages) {
+      try {
+        await this.forwardMessage(bufferedMessage, conversationId, eventTime)
+      } catch (exception) {
+        this.logger.error('Error processing buffered MLS message:', exception)
+      }
+    }
   }
 
   private async forwardMessage(

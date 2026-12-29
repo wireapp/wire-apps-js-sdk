@@ -20,6 +20,7 @@ import {
   ClientId,
   ConversationId,
   CoreCrypto,
+  CoreCryptoError,
   Credential,
   CredentialRef,
   Database,
@@ -29,6 +30,7 @@ import {
   ExternalSender,
   GroupInfo,
   KeyPackage,
+  MlsError,
   proteusLastResortPrekeyId,
   Uuid,
   Welcome
@@ -44,7 +46,7 @@ import {join} from 'node:path'
 import {CryptographicSystemError} from '../exception/WireException.js'
 import {rmSync} from 'node:fs'
 import {QualifiedId} from '../model/QualifiedId.js'
-import type {DecryptedMlsMessage} from '../model/DecryptedMlsMessage.js'
+import type {DecryptedMlsApplicationMessage, DecryptedMlsMessage} from '../model/DecryptedMlsMessage.js'
 
 export const MLS_DEFAULT_KEY_PACKAGE_COUNT = 100
 
@@ -214,24 +216,58 @@ export class CoreCryptoClient {
     })
   }
 
-  async decryptMlsMessage(
-    mlsGroupId: ConversationId,
-    encryptedMessageBytes: Uint8Array
-  ): Promise<DecryptedMlsMessage | undefined> {
+  /**
+   * Decrypts an MLS message. When it depends on a commit that did not arrive yet, CoreCrypto buffers it
+   * and its error is thrown. The message is returned in `bufferedMessages` once that commit is decrypted.
+   */
+  async decryptMlsMessage(mlsGroupId: ConversationId, encryptedMessageBytes: Uint8Array): Promise<DecryptedMlsMessage> {
+    let bufferedError: unknown
     const decryptedMessage = await this.coreCrypto.transaction(async (context) => {
-      return await context.decryptMessage(mlsGroupId, encryptedMessageBytes)
+      try {
+        return await context.decryptMessage(mlsGroupId, encryptedMessageBytes)
+      } catch (exception) {
+        // Throwing here would roll back the message CoreCrypto just buffered
+        if (!this.isBufferedMessageError(exception)) throw exception
+        bufferedError = exception
+        return undefined
+      }
     })
 
+    if (decryptedMessage === undefined) throw bufferedError
+
     if (DecryptedMessage.Text.instanceOf(decryptedMessage)) {
-      const senderClientId = decryptedMessage.inner.senderClientId.deserialize()
-      return {
-        plaintext: decryptedMessage.inner.plaintext,
-        sender: new QualifiedId(senderClientId.userId.toString(), senderClientId.domain)
-      }
+      return {message: this.toApplicationMessage(decryptedMessage), bufferedMessages: []}
     }
 
-    const commitDelaySeconds = this.getCommitDelaySeconds(decryptedMessage)
-    return commitDelaySeconds === undefined ? undefined : {commitDelaySeconds}
+    return {
+      bufferedMessages: this.getBufferedMessages(decryptedMessage)
+        .filter((bufferedMessage) => BufferedDecryptedMessage.Text.instanceOf(bufferedMessage))
+        .map((bufferedMessage) => this.toApplicationMessage(bufferedMessage)),
+      commitDelaySeconds: this.getCommitDelaySeconds(decryptedMessage)
+    }
+  }
+
+  private isBufferedMessageError(exception: unknown): boolean {
+    if (!CoreCryptoError.Mls.instanceOf(exception)) return false
+
+    const {mlsError} = exception.inner
+    return MlsError.BufferedFutureMessage.instanceOf(mlsError) || MlsError.BufferedCommit.instanceOf(mlsError)
+  }
+
+  private getBufferedMessages(decryptedMessage: DecryptedMessage): BufferedDecryptedMessage[] {
+    return DecryptedMessage.Commit.instanceOf(decryptedMessage) ? (decryptedMessage.inner.bufferedMessages ?? []) : []
+  }
+
+  private toApplicationMessage({
+    inner
+  }: {
+    inner: {plaintext: Uint8Array; senderClientId: ClientId}
+  }): DecryptedMlsApplicationMessage {
+    const senderClientId = inner.senderClientId.deserialize()
+    return {
+      plaintext: inner.plaintext,
+      sender: new QualifiedId(senderClientId.userId.toString(), senderClientId.domain)
+    }
   }
 
   /**
@@ -243,11 +279,11 @@ export class CoreCryptoClient {
 
     if (DecryptedMessage.Proposal.instanceOf(decryptedMessage)) {
       delays.push(decryptedMessage.inner.delay)
-    } else if (DecryptedMessage.Commit.instanceOf(decryptedMessage)) {
-      for (const bufferedMessage of decryptedMessage.inner.bufferedMessages ?? []) {
-        if (BufferedDecryptedMessage.Proposal.instanceOf(bufferedMessage)) {
-          delays.push(bufferedMessage.inner.delay)
-        }
+    }
+
+    for (const bufferedMessage of this.getBufferedMessages(decryptedMessage)) {
+      if (BufferedDecryptedMessage.Proposal.instanceOf(bufferedMessage)) {
+        delays.push(bufferedMessage.inner.delay)
       }
     }
 

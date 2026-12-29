@@ -196,7 +196,7 @@ export class CoreCryptoService {
     return await this.coreCryptoClient!.encryptMlsMessage(new ConversationId(mlsGroupIdBytes), message)
   }
 
-  async decryptMlsMessage(mlsGroupId: string, encryptedMessage: string): Promise<DecryptedMlsMessage | undefined> {
+  async decryptMlsMessage(mlsGroupId: string, encryptedMessage: string): Promise<DecryptedMlsMessage> {
     const mlsGroupIdBytes = Decoder.fromBase64(mlsGroupId).asBytes
     const encryptedMessageBytes = Decoder.fromBase64(encryptedMessage).asBytes
 

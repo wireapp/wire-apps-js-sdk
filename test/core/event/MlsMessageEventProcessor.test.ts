@@ -42,7 +42,7 @@ const qualifiedConversation = new QualifiedId('conv-123', 'example.com')
 const mlsGroupId = 'mls-group-id'
 const decryptedPlaintext = new Uint8Array([1, 2, 3])
 const decryptedSender = new QualifiedId('decrypted-sender', 'example.com')
-const decryptedMessage = {plaintext: decryptedPlaintext, sender: decryptedSender}
+const decryptedMessage = {message: {plaintext: decryptedPlaintext, sender: decryptedSender}, bufferedMessages: []}
 const qualifiedFrom = {id: 'decrypted-sender', domain: 'example.com'}
 const eventDate = new Date()
 
@@ -129,8 +129,8 @@ describe('MlsMessageEventProcessor', () => {
       expect(coreCryptoService.decryptMlsMessage).toHaveBeenCalledWith(mlsGroupId, event.data)
     })
 
-    it('should return early without forwarding if decryption returns null', async () => {
-      vi.mocked(coreCryptoService.decryptMlsMessage).mockResolvedValue(undefined)
+    it('should return early without forwarding if there is no message to deliver', async () => {
+      vi.mocked(coreCryptoService.decryptMlsMessage).mockResolvedValue({bufferedMessages: []})
 
       await processor.process(makeEvent())
 
@@ -141,7 +141,7 @@ describe('MlsMessageEventProcessor', () => {
     })
 
     it('should schedule a commit at the event time plus the delay when a proposal is received', async () => {
-      vi.mocked(coreCryptoService.decryptMlsMessage).mockResolvedValue({commitDelaySeconds: 15})
+      vi.mocked(coreCryptoService.decryptMlsMessage).mockResolvedValue({bufferedMessages: [], commitDelaySeconds: 15})
 
       await processor.process(makeEvent())
 
@@ -150,6 +150,38 @@ describe('MlsMessageEventProcessor', () => {
         new Date(eventDate.getTime() + 15_000)
       )
       expect(ProtobufDeserializer.toWireMessage).not.toHaveBeenCalled()
+    })
+
+    it('should forward every buffered message in order and schedule the commit, even if one of them fails', async () => {
+      const bob = new QualifiedId('bob', 'wire.com')
+      const bufferedMessages = [
+        {plaintext: new Uint8Array([1]), sender: decryptedSender},
+        {plaintext: new Uint8Array([2]), sender: bob}
+      ]
+      const textMessage = makeTextMessage()
+      vi.mocked(coreCryptoService.decryptMlsMessage).mockResolvedValue({bufferedMessages, commitDelaySeconds: 15})
+      vi.mocked(ProtobufDeserializer.toWireMessage).mockReturnValue(textMessage)
+      vi.mocked(wireEventsHandler.onTextMessageReceived).mockRejectedValueOnce(new Error('handler failed'))
+
+      await processor.process(makeEvent())
+
+      expect(vi.mocked(ProtobufDeserializer.toWireMessage).mock.calls).toEqual([
+        [bufferedMessages[0]!.plaintext, qualifiedConversation, decryptedSender, eventDate],
+        [bufferedMessages[1]!.plaintext, qualifiedConversation, bob, eventDate]
+      ])
+      expect(wireEventsHandler.onTextMessageReceived).toHaveBeenCalledTimes(2)
+      expect(pendingProposalScheduler.scheduleCommit).toHaveBeenCalledOnce()
+    })
+
+    it('should forward buffered messages when there is nothing to commit', async () => {
+      const textMessage = makeTextMessage()
+      vi.mocked(coreCryptoService.decryptMlsMessage).mockResolvedValue({bufferedMessages: [decryptedMessage.message]})
+      vi.mocked(ProtobufDeserializer.toWireMessage).mockReturnValue(textMessage)
+
+      await processor.process(makeEvent())
+
+      expect(wireEventsHandler.onTextMessageReceived).toHaveBeenCalledExactlyOnceWith(textMessage)
+      expect(pendingProposalScheduler.scheduleCommit).not.toHaveBeenCalled()
     })
 
     describe('forwardMessage', () => {
