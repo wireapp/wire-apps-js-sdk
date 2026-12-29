@@ -77,9 +77,9 @@ class SendMessageToAllConversationsExample {
         })
 
         // A broadcast must not be aborted because a single conversation cannot be delivered to.
-        // Sending can fail per conversation, for example when the MLS group is not usable at the moment
-        // ("Can't create message because a pending proposal exists."), so we log it and keep going with
-        // the remaining conversations instead of letting the error bubble up and kill the application.
+        // Sending can fail per conversation, for example when the MLS group is not usable at the moment,
+        // so we log it and keep going with the remaining conversations instead of letting the error bubble
+        // up and kill the application.
         try {
           await this.manager.sendMessage(message)
         } catch (error) {

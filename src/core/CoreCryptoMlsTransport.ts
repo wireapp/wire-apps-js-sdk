@@ -14,17 +14,33 @@
  * along with this program. If not, see http://www.gnu.org/licenses/.
  */
 
-import type {CommitBundle, HistorySecret, MlsTransport, MlsTransportData} from '@wireapp/core-crypto/native'
+import {
+  type CommitBundle,
+  type HistorySecret,
+  type MlsTransport,
+  type MlsTransportData,
+  MlsTransportError
+} from '@wireapp/core-crypto/native'
 import {MlsService} from '../api/MlsService.js'
 import {singleton} from 'tsyringe'
+import {WireApiException} from '../exception/WireApiException.js'
 import {UnknownError} from '../exception/WireException.js'
 
 @singleton()
 export class CoreCryptoMlsTransport implements MlsTransport {
   constructor(private mlsService: MlsService) {}
 
+  /**
+   * Failures must be thrown as MlsTransportError. With any other error CoreCrypto panics, and its transaction
+   * resolves as if the commit had been accepted.
+   */
   async sendCommitBundle(commitBundle: CommitBundle): Promise<void> {
-    await this.mlsService.uploadCommitBundle(this.parseBundleIntoUint8Array(commitBundle))
+    try {
+      await this.mlsService.uploadCommitBundle(this.parseBundleIntoUint8Array(commitBundle))
+    } catch (exception) {
+      const reason = exception instanceof WireApiException ? exception.label : String(exception)
+      throw new MlsTransportError.MessageRejected({reason})
+    }
   }
 
   async prepareForTransport(__: HistorySecret): Promise<MlsTransportData> {

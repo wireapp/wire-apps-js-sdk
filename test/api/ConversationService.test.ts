@@ -748,6 +748,24 @@ describe('ConversationService', () => {
       expect(mockCoreCryptoService.establishMlsConversation).not.toHaveBeenCalled()
     })
 
+    it('should not throw when joining the conversation fails', async () => {
+      const conversation = {
+        qualified_id: CONVERSATION_ID,
+        type: ConversationType.GROUP,
+        protocol: CryptoProtocol.MLS,
+        group_id: MLS_GROUP_ID,
+        epoch: 5,
+        members: {others: [], self: {qualified_id: SELF_USER_ID, conversation_role: 'wire_admin'}}
+      } as unknown as ConversationResponse
+      vi.mocked(mockCoreCryptoService.conversationExists).mockResolvedValue(false)
+      vi.mocked(mockConversationsApiClient.getConversationGroupInfo).mockResolvedValue(new Uint8Array([1]))
+      vi.mocked(mockCoreCryptoService.joinMlsConversation).mockRejectedValueOnce(new Error('rejected'))
+
+      await expect((conversationService as any).establishOrJoinMlsConversation(conversation)).resolves.toBeUndefined()
+
+      expect(mockCoreCryptoService.joinMlsConversation).toHaveBeenCalledOnce()
+    })
+
     it('should join conversation when epoch is non-zero and save conversation with members', async () => {
       const conversation: ConversationResponse = {
         qualified_id: CONVERSATION_ID,

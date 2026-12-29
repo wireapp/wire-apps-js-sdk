@@ -34,6 +34,7 @@ import type {RemoveMembersFromConversationResult} from '../api/model/RemoveMembe
 import type {AddMembersToConversationResult} from '../api/model/AddMembersToConversationResult.js'
 import type {WireUser} from '../model/WireUser.js'
 import {AppProperties} from '../service/AppProperties.js'
+import {MlsFallbackStrategy} from '../service/MlsFallbackStrategy.js'
 import type {ConversationEntity} from '../db/model/ConversationEntity.js'
 import type {TeamId} from '../model/TeamId.js'
 import {TypingIndicatorController} from './TypingIndicatorController.js'
@@ -52,7 +53,8 @@ export class WireApplicationManager {
     private mlsService: MlsService,
     private assetsTransferService: AssetsTransferService,
     private userService: UserService,
-    private appProperties: AppProperties
+    private appProperties: AppProperties,
+    private mlsFallbackStrategy: MlsFallbackStrategy
   ) {}
 
   // TODO: (Another PR to refactor) Move this flow into ConversationService. Keep this method simple like recently added methods
@@ -62,11 +64,34 @@ export class WireApplicationManager {
 
     const messageToSend = this.addAppSenderIfNeeded(preparedMessage)
     const protobufMessage = ProtobufSerializer.toGenericMessageByteArray(messageToSend)
-    const encryptedMessage = await this.coreCryptoService.encryptMlsMessage(conversation.mlsGroupId, protobufMessage)
+    const mlsGroupId = await this.commitPendingProposalsOrRecover(conversation.mlsGroupId, message.conversationId)
+    const encryptedMessage = await this.coreCryptoService.encryptMlsMessage(mlsGroupId, protobufMessage)
 
     await this.mlsService.sendMessage(encryptedMessage)
 
     return preparedMessage.id
+  }
+
+  /**
+   * MLS requires committing pending proposals before sending an application message.
+   *
+   * The commit can fail when another member committed the same proposals first (the backend rejects ours as stale).
+   * In that case the conversation is re-synced and the commit is tried once more. A second failure is thrown.
+   *
+   * @returns the MLS group id to encrypt with, which is read again after a re-sync
+   */
+  private async commitPendingProposalsOrRecover(mlsGroupId: string, conversationId: QualifiedId): Promise<string> {
+    try {
+      await this.coreCryptoService.commitPendingProposals(mlsGroupId)
+      return mlsGroupId
+    } catch (exception) {
+      this.logger.warn('Failed to commit pending proposals, re-syncing conversation', exception)
+    }
+
+    await this.mlsFallbackStrategy.verifyConversationOutOfSync(mlsGroupId, conversationId)
+    const currentMlsGroupId = await this.conversationService.getConversationMLSGroupId(conversationId)
+    await this.coreCryptoService.commitPendingProposals(currentMlsGroupId)
+    return currentMlsGroupId
   }
 
   /**

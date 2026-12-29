@@ -134,6 +134,7 @@ describe('CoreCryptoService', () => {
       hasTooFewKeyPackageCount: vi.fn(),
       encryptMlsMessage: vi.fn(),
       decryptMlsMessage: vi.fn(),
+      commitPendingProposals: vi.fn(),
       wipeConversation: vi.fn(),
       conversationExists: vi.fn(),
       conversationEpoch: vi.fn(),
@@ -505,6 +506,18 @@ describe('CoreCryptoService', () => {
         new TextEncoder().encode('encrypted-message')
       )
       expect(result).toBe(decrypted)
+    })
+  })
+
+  describe('commitPendingProposals', () => {
+    it('should decode the group id and commit via the CoreCryptoClient', async () => {
+      await initService()
+
+      await service.commitPendingProposals('group-id')
+
+      expect(mockCoreCryptoClientInstance.commitPendingProposals).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({bytes: new TextEncoder().encode('group-id')})
+      )
     })
   })
 

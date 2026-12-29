@@ -717,7 +717,15 @@ export class ConversationService {
       const conversationGroupInfoBytes = await this.conversationsApiClient.getConversationGroupInfo(
         conversation.qualified_id
       )
-      await this.coreCryptoService.joinMlsConversation(conversationGroupInfoBytes)
+      try {
+        await this.coreCryptoService.joinMlsConversation(conversationGroupInfoBytes)
+      } catch (exception) {
+        // One conversation that cannot be joined must not prevent the app from starting
+        this.logger.error(
+          `Failed to join MLS conversation. conversationId: ${obfuscateId(conversation.qualified_id.id)}`,
+          exception
+        )
+      }
       await this.saveConversationWithMembers(conversation.qualified_id, conversation)
     } else if (conversation.type === ConversationType.SELF) {
       await this.coreCryptoService.establishMlsConversation(conversation.group_id)
