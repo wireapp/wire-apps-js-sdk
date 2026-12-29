@@ -52,7 +52,7 @@ describe('MlsFallbackStrategy', () => {
 
       vi.mocked(mockCoreCryptoService.conversationExists).mockResolvedValue(false)
       vi.mocked(mockConversationService.fetchEpoch).mockResolvedValue(remoteEpoch)
-      vi.mocked(mockCoreCryptoService.conversationEpoch).mockResolvedValue(5n)
+      vi.mocked(mockCoreCryptoService.conversationEpoch).mockRejectedValue(new Error("Couldn't find conversation"))
       vi.mocked(mockConversationService.getConversationGroupInfo).mockResolvedValue(mockGroupInfoBytes)
 
       await mlsFallbackStrategy.verifyConversationOutOfSync(MLS_GROUP_ID, CONVERSATION_ID)

@@ -32,8 +32,14 @@ export class MlsFallbackStrategy {
   async verifyConversationOutOfSync(mlsGroupId: string, conversationId: QualifiedId) {
     const conversationExists = await this.coreCryptoService.conversationExists(mlsGroupId)
     const remoteConversationEpoch = await this.conversationService.fetchEpoch(conversationId)
-    const localConversationEpoch = await this.coreCryptoService.conversationEpoch(mlsGroupId)
-    const isEpochBehind = remoteConversationEpoch != null && localConversationEpoch < BigInt(remoteConversationEpoch)
+    // CoreCrypto throws when asked for the epoch of a conversation it does not have
+    const localConversationEpoch = conversationExists
+      ? await this.coreCryptoService.conversationEpoch(mlsGroupId)
+      : undefined
+    const isEpochBehind =
+      remoteConversationEpoch != null &&
+      localConversationEpoch !== undefined &&
+      localConversationEpoch < BigInt(remoteConversationEpoch)
 
     this.logger.info(
       `Verifying Fallback Strategy for conversationId: ${conversationId}, ` +
